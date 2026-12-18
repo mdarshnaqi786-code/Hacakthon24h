@@ -1,54 +1,179 @@
 import { Router } from 'express'
-import { account, allow, authenticate, authLimit } from '../middleware/security.js'
 import { rateLimit } from 'express-rate-limit'
-import { User } from '../models/index.js'
-import { createAuth, hashPassword, publicUser } from '../services/auth.js'
-import { challengeInput, loginInput, registerInput, signatureInput } from '../validators/index.js'
-import { createLoanController } from '../controllers/loans.js'
-import { createAiController } from '../controllers/ai.js'
-import { createTicket, listTickets, replyToTicket } from '../controllers/support.js'
-import { ApiError } from '../utils/errors.js'
 import type { Config } from '../config/env.js'
+import { createAiController } from '../controllers/ai.js'
+import { getAuditLogById, getAuditStatus, listAuditLogs, verifyAuditLogs } from '../controllers/auditLogs.js'
+import { createBlockchainController } from '../controllers/blockchain.js'
+import { createLoanController } from '../controllers/loans.js'
+import { createProduct, listProducts, updateProduct } from '../controllers/products.js'
+import { createTicket, listTickets, replyToTicket } from '../controllers/support.js'
+import { createStaffUser, createUser, listUsers, updateUser } from '../controllers/users.js'
+import { account, allow, authenticate, authLimit } from '../middleware/security.js'
+import { User, type Role } from '../models/index.js'
+import { recordAuditEvent } from '../services/auditLedger.js'
+import { clearSessionCookie, createAuth, hashPassword, publicUser, SESSION_COOKIE, setSessionCookie } from '../services/auth.js'
+import { ApiError } from '../utils/errors.js'
+import { challengeInput, loginInput, registerInput, signatureInput } from '../validators/index.js'
+
+function readSessionToken(header: string | undefined, cookieHeader: string | undefined) {
+  const bearer = /^Bearer ([A-Za-z0-9_.-]+)$/i.exec(header ?? '')
+  if (bearer) return bearer[1]
+  if (!cookieHeader) return undefined
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx > 0 && part.slice(0, idx).trim() === SESSION_COOKIE) {
+      return decodeURIComponent(part.slice(idx + 1).trim())
+    }
+  }
+  return undefined
+}
 
 export function routes(config: Config) {
   const router = Router()
   const auth = createAuth(config)
   const loans = createLoanController(config)
   const ai = createAiController(config)
-  const requireAuth = authenticate(auth)
+  const blockchain = createBlockchainController(config)
+  const requireAuth = authenticate(auth, config.WEB_ORIGIN)
   router.use('/auth', authLimit())
 
   router.post('/auth/register', async (req, res) => {
-    const { password, ...profile } = registerInput.parse(req.body)
+    const { password, role: _requestedRole, ...profile } = registerInput.parse(req.body)
     const user = await User.create({ ...profile, passwordHash: await hashPassword(password), role: 'Borrower' })
-    res.status(201).json(auth.session(user))
+    const session = auth.session(user)
+    await recordAuditEvent({
+      actorId: user.id,
+      actorRole: user.role as Role,
+      action: 'USER_REGISTERED',
+      entityType: 'User',
+      entityId: user.id,
+      details: { role: user.role, method: 'password' },
+    })
+    setSessionCookie(res, req, session.accessToken)
+    res.status(201).json(session)
   })
   router.post('/auth/login', async (req, res) => {
     const input = loginInput.parse(req.body)
-    res.json(await auth.passwordLogin(input.email, input.password))
+    try {
+      const session = await auth.passwordLogin(input.email, input.password, input.role)
+      await recordAuditEvent({
+        actorId: session.user.id,
+        actorRole: session.user.role as Role,
+        action: 'USER_LOGIN',
+        entityType: 'User',
+        entityId: session.user.id,
+        details: { method: 'password', role: session.user.role },
+      })
+      setSessionCookie(res, req, session.accessToken)
+      res.json(session)
+    } catch (err) {
+      const matched = await User.findOne({ email: input.email }).select('_id role status').lean()
+      await recordAuditEvent({
+        actorId: matched ? String(matched._id) : 'anonymous',
+        actorRole: input.role,
+        action: 'USER_LOGIN_FAILED',
+        entityType: 'User',
+        entityId: matched ? String(matched._id) : 'anonymous',
+        details: {
+          method: 'password',
+          selectedRole: input.role,
+          accountMatched: Boolean(matched),
+          reason: matched && matched.status !== 'Active'
+            ? 'ACCOUNT_DISABLED'
+            : matched && matched.role !== input.role
+              ? 'ROLE_MISMATCH'
+              : 'INVALID_CREDENTIALS',
+        },
+      })
+      throw err
+    }
   })
-  router.get('/me', requireAuth, (req, res) => { res.json({ user: publicUser(account(req)) }) })
+  router.post('/auth/logout', async (req, res) => {
+    const token = readSessionToken(req.get('authorization'), req.headers.cookie)
+    if (token && /^[A-Za-z0-9_.-]+$/.test(token)) {
+      try {
+        const actor = await auth.authenticate(token)
+        await recordAuditEvent({
+          actorId: actor.id,
+          actorRole: actor.role as Role,
+          action: 'USER_LOGOUT',
+          entityType: 'User',
+          entityId: actor.id,
+          details: { role: actor.role },
+        })
+      } catch {
+        // Expired or invalid tokens still clear cookies without failing logout.
+      }
+    }
+    clearSessionCookie(res, req)
+    res.json({ ok: true })
+  })
+  router.get('/me', requireAuth, (req, res) => {
+    const session = auth.session(account(req))
+    setSessionCookie(res, req, session.accessToken)
+    res.json(session)
+  })
   router.post('/auth/wallet/link/challenge', requireAuth, async (req, res) => {
     res.json(await auth.challenge(challengeInput.parse(req.body).address, 'link', account(req)))
   })
   router.post('/auth/wallet/link/verify', requireAuth, async (req, res) => {
     const { nonce, signature } = signatureInput.parse(req.body)
-    res.json({ user: publicUser(await auth.consume(nonce, signature, 'link', account(req))) })
+    const updated = await auth.consume(nonce, signature, 'link', account(req))
+    await recordAuditEvent({
+      actorId: updated.id,
+      actorRole: updated.role as Role,
+      action: 'WALLET_LINKED',
+      entityType: 'User',
+      entityId: updated.id,
+      details: { walletAddress: updated.walletAddress ?? null },
+    })
+    res.json({ user: publicUser(updated) })
   })
   router.post('/auth/wallet/login/challenge', async (req, res) => {
     res.json(await auth.challenge(challengeInput.parse(req.body).address, 'login'))
   })
   router.post('/auth/wallet/login/verify', async (req, res) => {
     const { nonce, signature } = signatureInput.parse(req.body)
-    res.json(auth.session(await auth.consume(nonce, signature, 'login')))
+    const user = await auth.consume(nonce, signature, 'login')
+    const session = auth.session(user)
+    await recordAuditEvent({
+      actorId: user.id,
+      actorRole: user.role as Role,
+      action: 'USER_LOGIN',
+      entityType: 'User',
+      entityId: user.id,
+      details: { method: 'wallet', role: user.role },
+    })
+    setSessionCookie(res, req, session.accessToken)
+    res.json(session)
   })
 
   router.get('/ai/health', requireAuth, allow('Lender', 'Admin', 'Auditor'), ai.checkHealth)
+  router.get('/blockchain/status', requireAuth, allow('Borrower', 'Lender', 'Admin', 'Auditor'), blockchain.getStatus)
+
+  router.use('/audit-logs', requireAuth)
+  router.get('/audit-logs/status', allow('Borrower', 'Lender', 'Admin', 'Auditor'), getAuditStatus)
+  router.get('/audit-logs/verify', allow('Admin', 'Auditor'), verifyAuditLogs)
+  router.get('/audit-logs', allow('Borrower', 'Lender', 'Admin', 'Auditor'), listAuditLogs)
+  router.get('/audit-logs/:id', allow('Borrower', 'Lender', 'Admin', 'Auditor'), getAuditLogById)
+
+  router.use('/users', requireAuth, allow('Admin'))
+  router.get('/users', listUsers)
+  router.post('/users', createUser)
+  router.patch('/users/:id', updateUser)
+  router.post('/admin/users', requireAuth, allow('Admin'), createStaffUser)
+
+  router.use('/products', requireAuth)
+  router.get('/products', allow('Borrower', 'Lender', 'Admin', 'Auditor'), listProducts)
+  router.post('/products', allow('Admin'), createProduct)
+  router.patch('/products/:id', allow('Admin'), updateProduct)
 
   router.use('/loans', requireAuth)
   router.post('/loans', allow('Borrower'), loans.submitLoan)
   router.get('/loans', allow('Borrower', 'Lender', 'Admin', 'Auditor'), loans.listLoans)
   router.get('/loans/:id', allow('Borrower', 'Lender', 'Admin', 'Auditor'), loans.getLoan)
+  router.get('/loans/:id/blockchain', allow('Borrower', 'Lender', 'Admin', 'Auditor'), loans.getLoanBlockchain)
+  router.post('/loans/:id/blockchain/register', allow('Lender', 'Admin'), loans.registerLoanOnChain)
   router.post('/loans/:id/assess', allow('Borrower', 'Lender', 'Admin'), loans.assessLoan)
   router.patch('/loans/:id/decision', allow('Lender'), loans.decideLoan)
   router.post('/loans/:id/disburse', allow('Lender'), loans.disburseLoan)
@@ -62,3 +187,4 @@ export function routes(config: Config) {
   router.patch('/support/:id/reply', allow('Admin'), replyToTicket)
   return router
 }
+

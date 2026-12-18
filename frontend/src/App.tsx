@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { features, scenarios, sample, initialApps, initialEvents, affordability, addEvent, integrity, demoHash, money, dateAt, dateLabel, stamp } from './demo'
 import type { Role, Risk, RiskExplanation, Application, Status, Form } from './demo'
-import { api, connected, loadLoans, toApp, appPayload, walletAuth, errorText, RequestError } from './api'
-import type { Session, Ticket } from './api'
+import { api, connected, loadLoans, restoreSession, logoutSession, listUsers, createUserAccount, updateUserAccount, listProducts, createLoanProduct, updateLoanProduct, getLoanBlockchain, listAuditLogs, getAuditLog, verifyAuditLedger, getAuditLedgerStatus, toApp, appPayload, walletAuth, errorText, RequestError } from './api'
+import type { AuditLogEntry, AuditStatusResponse, AuditVerificationResponse, LoanBlockchainResponse, LoanProduct, Session, SessionUser, Ticket } from './api'
 
 const paths: Record<string, string> = {
   logo: 'M12 2 3.5 6.5v10L12 22l8.5-5.5v-10L12 2ZM3.5 6.5 12 12l8.5-5.5M12 12v10M8 4.2l8.4 5.3v5',
@@ -41,7 +41,7 @@ function Icon({ name, size = 19 }: { name: string; size?: number }) {
 const navs: Record<Role, [string, string, string][][]> = {
   Borrower: [[['Overview', 'overview', 'overview'], ['My Profile', 'user', 'profile'], ['Identity Verification', 'shield', 'identity'], ['Apply for Loan', 'plusfile', 'apply']], [['AI Credit Assessment', 'activity', 'assessment'], ['Loan Recommendations', 'target', 'recommendation'], ['My Loans', 'wallet', 'loans'], ['Repayment History', 'history', 'repayments']], [['Blockchain Records', 'chain', 'ledger'], ['Documents', 'folder', 'documents'], ['Settings', 'settings', 'settings']]],
   Lender: [[['Overview', 'overview', 'overview'], ['Loan Applications', 'file', 'applications'], ['Risk Analysis', 'activity', 'assessment'], ['Approved Loans', 'check', 'approved'], ['Rejected Loans', 'close', 'rejected']], [['Smart Contracts', 'layers', 'contract'], ['Blockchain Transactions', 'chain', 'ledger'], ['Document Verification', 'folder', 'documents'], ['Reports', 'chart', 'reports']]],
-  Admin: [[['Overview', 'overview', 'overview'], ['Demo Users', 'users', 'users'], ['Blockchain Explorer', 'chain', 'ledger'], ['IPFS Documents', 'folder', 'documents'], ['Reports & Analytics', 'chart', 'reports']], [['Smart Contracts', 'layers', 'contract'], ['Loan Applications', 'file', 'applications']]],
+  Admin: [[['Overview', 'overview', 'overview'], ['Users & Roles', 'users', 'users'], ['Loan Products', 'layers', 'products'], ['Loan Applications', 'file', 'applications']], [['Blockchain Explorer', 'chain', 'ledger'], ['IPFS Documents', 'folder', 'documents'], ['Reports & Analytics', 'chart', 'reports']]],
   Auditor: [[['Overview', 'overview', 'overview'], ['Blockchain Explorer', 'chain', 'ledger'], ['Reports & Analytics', 'chart', 'reports']]],
 }
 const btnBase = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 font-semibold focus-visible:outline-brand disabled:opacity-60'
@@ -153,32 +153,73 @@ function Landing({ enter, auth }: { enter: () => void; auth: (mode: string) => v
     <section id="how-it-works" className="mx-auto max-w-7xl px-6 pb-12"><Heading title="How It Works"/><div className="mt-4 grid gap-4 sm:grid-cols-3">{['Verify a demo identity', 'Apply with sample financials', 'Explore review and repayment'].map((s, i) => <Card key={s} className="flex items-center gap-3 p-5"><Badge>0{i + 1}</Badge><strong>{s}</strong></Card>)}</div></section>
     <section id="security" className="mx-auto max-w-7xl px-6 pb-12"><Notice><strong>Security and trust.</strong> All identities, transactions and contract actions are simulated. Do not enter private information or upload real financial documents.</Notice></section><footer className="border-t border-line bg-white px-6 py-6 text-center text-muted">SmartLend AI · Synthetic lending sandbox</footer></div>
 }
-function Auth({ mode, setMode, enter, onSession, back }: { mode: string; setMode: (s: string) => void; enter: (role: Role, name?: string, email?: string) => void; onSession: (s: Session) => void; back: () => void }) {
-  const [role, setRole] = useState<Role>('Borrower')
+function Auth({ mode, setMode, enter, onSession, users, back }: { mode: string; setMode: (s: string) => void; enter: (role: Role, name?: string, email?: string) => void; onSession: (s: Session) => void; users: DemoUser[]; back: () => void }) {
+  const [loginRole, setLoginRole] = useState<Role | ''>('')
+  const [registerRole, setRegisterRole] = useState<Role>('Borrower')
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirm, setShowConfirm] = useState(false)
   const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
   const register = mode === 'Register'
   const [busy, setBusy] = useState(false)
-  async function signIn(action: () => Promise<Session>) {
-    setBusy(true); setError('')
-    try { onSession(await action()) } catch (e) { setError(errorText(e)) } finally { setBusy(false) }
+  async function signIn(action: () => Promise<Session>, successMessage?: string) {
+    setBusy(true); setError(''); setSuccess('')
+    try {
+      const session = await action()
+      if (successMessage) setSuccess(successMessage)
+      onSession(session)
+    } catch (e) { setError(errorText(e)) } finally { setBusy(false) }
   }
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
+    setError(''); setSuccess('')
     const data = new FormData(e.currentTarget)
-    if (register && (data.get('password') !== data.get('confirm') || !String(data.get('name')).trim())) { setError('Enter a sample name and make sure the passwords match.'); return }
+    const emailValue = String(data.get('email') ?? '').trim().toLowerCase()
+    const passwordValue = String(data.get('password') ?? '')
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) { setError('Enter a valid email address.'); return }
+    if (register) {
+      const nameValue = String(data.get('name') ?? '').trim()
+      const phoneValue = String(data.get('phone') ?? '').trim()
+      const confirmValue = String(data.get('confirm') ?? '')
+      if (!nameValue) { setError('Enter your full name.'); return }
+      if (!/^[0-9+\-\s()]{7,20}$/.test(phoneValue)) { setError('Enter a valid synthetic phone number (7–20 digits).'); return }
+      if (passwordValue.length < 12) { setError('Password must be at least 12 characters long.'); return }
+      if (passwordValue !== confirmValue) { setError('Password and confirm password must match.'); return }
+      if (registerRole !== 'Borrower') { setError('Public registration only allows Borrower accounts. Select Borrower or sign in with an authorized staff account.'); return }
+      if (connected) {
+        void signIn(() => api('/auth/register', undefined, 'POST', { name: nameValue, email: emailValue, phone: phoneValue, password: passwordValue, role: 'Borrower' }), 'Borrower account created. Redirecting to your dashboard…')
+      } else {
+        setSuccess('Borrower account registered in demo workspace. Redirecting…')
+        enter('Borrower', nameValue, emailValue)
+      }
+      return
+    }
+    if (!passwordValue) { setError('Enter your password.'); return }
+    if (!loginRole) { setError('Please select your role before signing in.'); return }
     if (connected) {
-      void signIn(() => api(register ? '/auth/register' : '/auth/login', undefined, 'POST', { email: data.get('email'), password: data.get('password'), ...(register ? { name: data.get('name') } : {}) }))
-    } else enter(role, register ? String(data.get('name')).trim() : undefined, String(data.get('email')))
+      void signIn(() => api('/auth/login', undefined, 'POST', { email: emailValue, password: passwordValue, role: loginRole }))
+    } else {
+      const matched = users.find(u => u.email.toLowerCase() === emailValue)
+      if (matched && matched.role !== loginRole) {
+        setError('Invalid email, password, or selected role. Please verify your credentials and try again.')
+        return
+      }
+      enter(loginRole, undefined, emailValue)
+    }
   }
-  return <main className="mx-auto max-w-lg px-5 py-10"><button onClick={back} className="mb-6 min-h-11 text-brand">← Back to home</button><Card className="p-6 sm:p-8"><Logo/><div className="mt-6"><Intro title={register ? 'Create a demo account' : 'Sign in to the demo'} desc={connected ? 'Use synthetic values only. Your account role is assigned on the server.' : 'Use synthetic values only. No account credentials are stored or checked.'} /></div><Notice>{connected ? 'New accounts are registered as Borrowers. Staff accounts are provisioned separately.' : 'Demo identity verification is completed in the borrower workspace.'}</Notice><form className="mt-5 grid gap-4" onSubmit={submit}>
-    {register && <Field label="Full name"><input name="name" className={fieldClass} required placeholder="Sample name"/></Field>}
-    <Field label="Demo email"><input name="email" type="email" className={fieldClass} required defaultValue={connected ? '' : 'aarav@example.test'}/></Field>
-    <Field label="Demo password"><input name="password" type="password" className={fieldClass} minLength={connected ? (register ? 12 : 1) : 6} defaultValue={connected ? '' : 'demo1234'} required /></Field>
-    {register && <Field label="Confirm demo password"><input name="confirm" type="password" className={fieldClass} minLength={connected ? 12 : 6} required /></Field>}
-    {!connected && <Field label="Workspace role"><select className={fieldClass} value={role} onChange={e => setRole(e.target.value as Role)}>{['Borrower', 'Lender', 'Admin'].map(r => <option key={r}>{r}</option>)}</select></Field>}
-    {error && <Notice kind="error">{error}</Notice>}<Button type="submit" disabled={busy}>{busy ? 'Connecting…' : register ? 'Create Account' : 'Login'}</Button>
+  return <main className="mx-auto max-w-lg px-5 py-10"><button onClick={back} className="mb-6 min-h-11 text-brand">← Back to home</button><Card className="p-6 sm:p-8"><Logo/><div className="mt-6"><Intro title={register ? 'Create a FinTrust account' : 'Sign in to FinTrust'} desc={connected ? 'Use synthetic values only. Your credentials and selected role are verified on the server.' : 'Demo workspace preview. Connect the backend API to authenticate persisted MongoDB accounts.'} /></div><Notice>{register ? 'Public registration creates Borrower accounts only. Lender, Admin, and Auditor accounts are provisioned by an Administrator.' : connected ? 'Sign in with your email, password, and assigned role. You will be redirected to your verified role dashboard.' : 'Enter your demo credentials and select your role to preview or connect VITE_API_BASE_URL for live authentication.'}</Notice><form className="mt-5 grid gap-4" noValidate onSubmit={submit}>
+    {register && <Field label="Full name"><input name="name" className={fieldClass} required placeholder="Sample full name"/></Field>}
+    <Field label="Email address"><input name="email" type="email" className={fieldClass} required placeholder="name@example.test" defaultValue={connected ? '' : 'aarav@example.test'}/></Field>
+    {register && <Field label="Phone number (synthetic/demo)"><input name="phone" type="tel" className={fieldClass} required placeholder="+91 98000 00001"/></Field>}
+    <Field label="Password"><div className="flex gap-2"><input name="password" type={showPassword ? 'text' : 'password'} className={fieldClass} minLength={register ? 12 : 1} placeholder={register ? 'Minimum 12 characters' : 'Enter password'} defaultValue={connected || register ? '' : 'demo-preview'} required /><button type="button" onClick={() => setShowPassword(v => !v)} className="min-h-11 shrink-0 rounded-lg border border-line bg-white px-3 text-xs font-semibold text-muted hover:bg-slate-50" aria-pressed={showPassword}>{showPassword ? 'Hide' : 'Show'}</button></div></Field>
+    {register && <Field label="Confirm password"><div className="flex gap-2"><input name="confirm" type={showConfirm ? 'text' : 'password'} className={fieldClass} minLength={12} placeholder="Re-enter password" required /><button type="button" onClick={() => setShowConfirm(v => !v)} className="min-h-11 shrink-0 rounded-lg border border-line bg-white px-3 text-xs font-semibold text-muted hover:bg-slate-50" aria-pressed={showConfirm}>{showConfirm ? 'Hide' : 'Show'}</button></div></Field>}
+    {register ? <Field label="Select role"><select className={fieldClass} value={registerRole} onChange={e => setRegisterRole(e.target.value as Role)}>{(['Borrower', 'Lender', 'Admin', 'Auditor'] as Role[]).map(r => <option key={r} value={r}>{r}</option>)}</select></Field>
+      : <Field label="Select your role"><select name="role" required className={fieldClass} value={loginRole} onChange={e => setLoginRole(e.target.value as Role | '')}><option value="">Select your role</option>{(['Borrower', 'Lender', 'Admin', 'Auditor'] as Role[]).map(r => <option key={r} value={r}>{r}</option>)}</select></Field>}
+    {register && registerRole !== 'Borrower' && <Notice kind="error">Public self-registration is restricted to Borrower accounts. {registerRole} accounts must be authorized by an Administrator or provisioned via demo setup.</Notice>}
+    {success && <Notice kind="success">{success}</Notice>}
+    {error && <Notice kind="error">{error}</Notice>}<Button type="submit" disabled={busy}>{busy ? 'Connecting…' : register ? 'Register' : 'Login'}</Button>
     {connected && !register && <Button kind="secondary" disabled={busy} onClick={() => void signIn(() => walletAuth('login'))}>Sign in with MetaMask</Button>}
-  </form><button className="mt-3 min-h-11 font-semibold text-brand" onClick={() => { setError(''); setMode(register ? 'Login' : 'Register') }}>{register ? 'Already have a demo account? Login' : 'Create Account'}</button></Card></main>
+  </form><button className="mt-3 min-h-11 font-semibold text-brand" onClick={() => { setError(''); setSuccess(''); setMode(register ? 'Login' : 'Register') }}>{register ? 'Already have an account? Login' : 'Need an account? Register'}</button></Card></main>
 }
 const groups: { title: string; fields: [keyof Form, string][] }[] = [
   { title: 'Personal demo profile', fields: [['name', 'Full name'], ['email', 'Email'], ['occupation', 'Occupation category'], ['employment', 'Employment type']] },
@@ -202,7 +243,7 @@ function Applications({ apps, select, fixed }: { apps: Application[]; select: (a
   const rows = apps.filter(a => (fixed ? a.status === fixed : filter === 'All' || a.status === filter) && `${a.id} ${a.name}`.toLowerCase().includes(query.trim().toLowerCase())).sort((a, b) => sort === 'Largest amount' ? b.amount - a.amount : b.date.localeCompare(a.date))
   return <Card className="overflow-hidden"><div className="grid gap-3 p-5 sm:grid-cols-3"><Field label="Search applications"><input type="search" className={fieldClass} placeholder="Name or application ID" value={query} onChange={e => setQuery(e.target.value)}/></Field>{!fixed && <Field label="Status"><select className={fieldClass} value={filter} onChange={e => setFilter(e.target.value)}>{['All', 'Pending', 'Approved', 'Rejected'].map(s => <option key={s}>{s}</option>)}</select></Field>}<Field label="Sort by"><select className={fieldClass} value={sort} onChange={e => setSort(e.target.value)}><option>Newest</option><option>Largest amount</option></select></Field></div><Table columns={['Application ID', 'Borrower', 'Requested', 'Illustrative risk', 'Recommended', 'Date', 'Status', 'Action']} rows={rows.map(a => [<strong>{a.id}</strong>, a.name, money(a.amount), <Badge tone={tone(a.risk ?? '')}>{a.risk ?? 'Not assessed'}</Badge>, money(affordability(a).suggested), dateLabel(a.date), <Badge tone={tone(a.status)}>{a.status}</Badge>, <button className="min-h-11 whitespace-nowrap font-semibold text-brand" onClick={() => select(a)}>View Details</button>])}/></Card>
 }
-function Review({ app, decide, go, onAssess, busy = false }: { app: Application; decide: (status: Status, reason: string) => void; go: (s: string) => void; onAssess?: (id: string) => void; busy?: boolean }) {
+function Review({ app, decide, go, onAssess, canDecide = true, busy = false }: { app: Application; decide: (status: Status, reason: string) => void; go: (s: string) => void; onAssess?: (id: string) => void; canDecide?: boolean; busy?: boolean }) {
   const [reason, setReason] = useState('')
   const [pending, setPending] = useState<Status | null>(null)
   const [error, setError] = useState(false)
@@ -210,14 +251,352 @@ function Review({ app, decide, go, onAssess, busy = false }: { app: Application;
   const hasSavedPrediction = saved?.status === 'Completed' && !!saved.risk
   return <><Intro title={`Application Review · ${app.id}`} desc={`${app.name} · Submitted ${dateLabel(app.date)}`} actions={<Badge tone={tone(app.status)}>{app.status}</Badge>}/>
     <div className="grid gap-5 xl:grid-cols-2"><Card className="p-6"><Heading title="Borrower Demo Profile"/><dl className="mt-4 grid grid-cols-2 gap-4">{[['Name', app.name], ['Email', app.email], ['Employment', `${app.occupation} · ${app.employment}`], ['Identity', app.verified ? 'Demo verified' : 'Not verified'], ['Monthly income', money(app.income)], ['Monthly expenses', money(app.expense)], ['Existing monthly debt', money(app.debt)], ['Repayment history', app.history], ['Requested loan', money(app.amount)], ['Affordable amount', money(affordability(app).suggested)], ['Tenure', `${app.tenure} months`], ['Purpose', app.purpose]].map(([k, v]) => <div className="min-w-0" key={k}><dt className="text-muted">{k}</dt><dd className="mt-1 break-words font-semibold">{v}</dd></div>)}</dl><p className="mt-4 break-words"><strong>Supporting documents:</strong> {app.docs.join(', ') || 'No sample documents attached'}</p></Card>{hasSavedPrediction && saved.risk ? <Shap risk={saved.risk} explanations={saved.explanations} modelName={saved.model} /> : app.risk ? <Shap risk={app.risk}/> : <Card className="p-6"><Heading title="Risk Assessment" desc={saved ? `Assessment status: ${saved.status}. ${saved.error || 'No prediction has been recorded yet.'}` : 'No prediction or SHAP values are available for submitted applications. The model is not connected.'} aside={saved ? <Badge tone={tone(saved.status)}>{saved.status}</Badge> : undefined}/><div className="mt-4 flex flex-wrap gap-3">{onAssess && <Button kind="secondary" disabled={busy} onClick={() => onAssess(app.id)}>{busy ? 'Assessing…' : 'Retry AI Assessment'}</Button>}<button className="min-h-11 font-semibold text-brand" onClick={() => go('assessment')}>Explore illustrative scenarios</button></div></Card>}</div>
-    <Card className="mt-5 p-6"><Heading title="Lender Decision" desc={hasSavedPrediction && saved.risk ? `${saved.risk} risk · ${saved.probabilityPercent ?? 0}% predicted probability (${saved.model || 'ML model'}), statistical estimate only.` : app.risk ? `${app.risk} risk · ${scenarios[app.risk].probability}% illustrative probability, not measured by a model.` : 'Record a simulated decision and explain the reason.'}/>{app.status === 'Pending' ? <><div className="my-4"><Field label="Decision reason (required)"><textarea value={reason} onChange={e => { setReason(e.target.value); setError(false) }} placeholder="Explain the simulated decision" className={fieldClass}/></Field></div>{error && <Notice kind="error">Enter a decision reason to continue.</Notice>}<div className="mt-3 flex flex-wrap gap-3">{(['Approved', 'Rejected'] as Status[]).map(s => <Button key={s} kind={s === 'Rejected' ? 'danger' : 'primary'} onClick={() => reason.trim() ? setPending(s) : setError(true)}>{s === 'Approved' ? 'Approve Loan' : 'Reject Loan'}</Button>)}</div></> : <div className="mt-4 space-y-3"><p>{app.reason ?? 'Sample decision already recorded.'}</p>{app.status === 'Approved' && <Button onClick={() => go('contract')}>Open Smart Contract</Button>}</div>}</Card>
+    <Card className="mt-5 p-6"><Heading title="Lender Decision" desc={hasSavedPrediction && saved.risk ? `${saved.risk} risk · ${saved.probabilityPercent ?? 0}% predicted probability (${saved.model || 'ML model'}), statistical estimate only.` : app.risk ? `${app.risk} risk · ${scenarios[app.risk].probability}% illustrative probability, not measured by a model.` : 'Record a simulated decision and explain the reason.'}/>{app.status === 'Pending' ? (canDecide ? <><div className="my-4"><Field label="Decision reason (required)"><textarea value={reason} onChange={e => { setReason(e.target.value); setError(false) }} placeholder="Explain the simulated decision" className={fieldClass}/></Field></div>{error && <Notice kind="error">Enter a decision reason to continue.</Notice>}<div className="mt-3 flex flex-wrap gap-3">{(['Approved', 'Rejected'] as Status[]).map(s => <Button key={s} kind={s === 'Rejected' ? 'danger' : 'primary'} onClick={() => reason.trim() ? setPending(s) : setError(true)}>{s === 'Approved' ? 'Approve Loan' : 'Reject Loan'}</Button>)}</div></> : <div className="mt-4"><Notice>Read-only inspection. Only Lenders can approve or reject loan applications.</Notice></div>) : <div className="mt-4 space-y-3"><p>{app.reason ?? 'Sample decision already recorded.'}</p>{canDecide && app.status === 'Approved' && <Button onClick={() => go('contract')}>Open Smart Contract</Button>}</div>}</Card>
     {pending && <Modal title={`Confirm ${pending === 'Approved' ? 'approval' : 'rejection'}`} close={() => setPending(null)}><p className="mb-5 break-words text-muted">Decision for {app.id}: {reason}</p><div className="flex flex-wrap gap-3"><Button kind="secondary" onClick={() => setPending(null)}>Cancel</Button><Button disabled={busy} onClick={() => { decide(pending, reason.trim()); setPending(null) }}>Confirm decision</Button></div></Modal>}
   </>
 }
 type LedgerEvent = typeof initialEvents[number]
-function Ledger({ events, setEvents, readOnly }: { events: LedgerEvent[]; setEvents: (e: LedgerEvent[]) => void; readOnly: boolean }) {
+function formatAuditAction(action: string) {
+  return action.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase())
+}
+function shortHash(hash?: string | null, start = 10, end = 6) {
+  if (!hash) return '—'
+  if (hash.length <= start + end + 1) return hash
+  return `${hash.slice(0, start)}…${hash.slice(-end)}`
+}
+function Ledger({
+  events,
+  setEvents,
+  readOnly,
+  role,
+  token,
+  onAuditUpdated,
+}: {
+  events: LedgerEvent[]
+  setEvents: (e: LedgerEvent[]) => void
+  readOnly: boolean
+  role: Role
+  token?: string
+  onAuditUpdated?: (status: AuditStatusResponse) => void
+}) {
   const [message, setMessage] = useState('')
   const [focus, setFocus] = useState<number | null>(null)
+  const [status, setStatus] = useState<AuditStatusResponse | null>(null)
+  const [logs, setLogs] = useState<AuditLogEntry[]>([])
+  const [page, setPage] = useState(1)
+  const [totalPages, setTotalPages] = useState(1)
+  const [total, setTotal] = useState(0)
+  const [entityFilter, setEntityFilter] = useState('')
+  const [searchInput, setSearchInput] = useState('')
+  const [appliedSearch, setAppliedSearch] = useState('')
+  const [verification, setVerification] = useState<AuditVerificationResponse | null>(null)
+  const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [verifying, setVerifying] = useState(false)
+  const [detailBusy, setDetailBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  const canVerify = role === 'Admin' || role === 'Auditor'
+  const pageTitle = role === 'Borrower' ? 'Blockchain Records' : role === 'Lender' ? 'Blockchain Transactions' : 'Blockchain & Audit Ledger Explorer'
+
+  async function loadConnected(targetPage = page, entityType = entityFilter, search = appliedSearch) {
+    if (!token) return
+    setBusy(true); setErr('')
+    try {
+      const [statusData, listData] = await Promise.all([
+        getAuditLedgerStatus(token),
+        listAuditLogs(token, { page: targetPage, limit: 15, ...(entityType ? { entityType } : {}), ...(search ? { search } : {}) }),
+      ])
+      setStatus(statusData)
+      onAuditUpdated?.(statusData)
+      if (statusData.lastVerification && !verification) {
+        setVerification(statusData.lastVerification)
+      }
+      setLogs(listData.logs)
+      setPage(listData.pagination.page)
+      setTotalPages(listData.pagination.totalPages)
+      setTotal(listData.pagination.total)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!connected || !token) return
+    void loadConnected(1, entityFilter, appliedSearch)
+  }, [token, entityFilter, appliedSearch])
+
+  async function runVerify() {
+    if (!token || !canVerify) return
+    setVerifying(true); setErr('')
+    try {
+      const res = await verifyAuditLedger(token)
+      setVerification(res)
+      const statusData = await getAuditLedgerStatus(token)
+      setStatus(statusData)
+      onAuditUpdated?.(statusData)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setVerifying(false)
+    }
+  }
+
+  async function inspectRecord(entry: AuditLogEntry) {
+    setSelectedLog(entry)
+    if (!token) return
+    setDetailBusy(true)
+    try {
+      const res = await getAuditLog(entry.id, token)
+      setSelectedLog(res.log)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setDetailBusy(false)
+    }
+  }
+
+  if (connected && token) {
+    const activeVerification = verification ?? status?.lastVerification ?? null
+    const ledgerState = activeVerification ? activeVerification.status : (status?.ledgerStatus ?? 'Loading…')
+    const latestSeq = status?.latestSequenceNumber ? `#${status.latestSequenceNumber}` : '—'
+    const firstIssue = activeVerification?.issues?.[0]
+    const detailEntries = selectedLog ? Object.entries(selectedLog.details ?? {}) : []
+
+    return <>
+      <Intro
+        title={pageTitle}
+        desc="Inspect the persistent SHA-256 hash-linked audit ledger in MongoDB alongside associated Ethereum smart contract transactions. Note: MongoDB audit records are tamper-evident off-chain logs linked chronologically, while smart contract state executes on the local Hardhat blockchain."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button kind="secondary" disabled={busy} onClick={() => void loadConnected(page, entityFilter, appliedSearch)}>
+              {busy ? 'Refreshing…' : 'Refresh'}
+            </Button>
+            {canVerify && (
+              <Button disabled={verifying} onClick={() => void runVerify()}>
+                {verifying ? 'Verifying Chain…' : 'Verify Ledger'}
+              </Button>
+            )}
+          </div>
+        }
+      />
+
+      {err && <div className="mb-4"><Notice kind="error">{err}</Notice></div>}
+
+      {status?.ledgerStatus === 'Tampered' && !activeVerification && (
+        <div className="mb-4">
+          <Notice kind="error">
+            <strong>Ledger integrity alert: hash-chain inconsistency detected in audit_logs.</strong> Run integrity verification to inspect details.
+          </Notice>
+        </div>
+      )}
+
+      {activeVerification && (
+        <div className="mb-5">
+          <Notice kind={activeVerification.valid ? 'success' : 'error'}>
+            <strong>
+              {activeVerification.status === 'Empty'
+                ? 'Audit ledger has no records yet.'
+                : activeVerification.valid
+                  ? `Ledger Integrity Verified · ${activeVerification.checkedRecords} of ${activeVerification.totalRecords} record(s) intact.`
+                  : `TAMPERING OR CHAIN INCONSISTENCY DETECTED (${activeVerification.checkedRecords} record(s) checked).`}
+            </strong>{' '}
+            {firstIssue ? (
+              <span>
+                First inconsistency at sequence <code className="font-mono">#{firstIssue.sequenceNumber}</code> ({firstIssue.type}): {firstIssue.message}
+              </span>
+            ) : (
+              <span>Last verified {stamp(activeVerification.verifiedAt)}.</span>
+            )}
+          </Notice>
+        </div>
+      )}
+
+      <div className="my-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Metric
+          title="Total audit records"
+          value={<span className="tabular-nums">{status?.totalRecords ?? 0}</span>}
+          detail="Persisted in audit_logs"
+          icon="layers"
+        />
+        <Metric
+          title="Latest record number"
+          value={<span className="font-mono tabular-nums">{latestSeq}</span>}
+          detail="Sequential chain head"
+          icon="chain"
+          color="violet"
+        />
+        <Metric
+          title="Latest record hash"
+          value={<span className="font-mono text-lg" title={status?.latestHash ?? undefined}>{shortHash(status?.latestHash, 10, 6)}</span>}
+          detail="SHA-256 currentHash"
+          icon="shield"
+        />
+        <Metric
+          title="Ledger integrity"
+          value={
+            <span className={ledgerState === 'Tampered' ? 'text-red-700' : ledgerState === 'Verified' ? 'text-emerald-800' : ''}>
+              {ledgerState}
+            </span>
+          }
+          detail={activeVerification ? `${activeVerification.checkedRecords} verified · ${stamp(activeVerification.verifiedAt)}` : 'Awaiting manual verification'}
+          icon={ledgerState === 'Tampered' ? 'info' : 'check'}
+          color={ledgerState === 'Tampered' ? 'amber' : 'teal'}
+        />
+      </div>
+
+      <Card className="overflow-hidden">
+        <div className="border-b border-line p-5">
+          <Heading
+            title="Audit Ledger Records"
+            desc={role === 'Borrower' ? 'Chronological activity trail scoped to your loan applications, repayments, and contract events.' : role === 'Lender' ? 'Chronological activity trail for loan applications, risk assessments, decisions, disbursements, and contract sync.' : 'Complete append-only chronological audit trail across users, loans, repayments, products, and smart contracts.'}
+            aside={<span className="text-sm font-medium text-muted tabular-nums">{total} matching record(s)</span>}
+          />
+          <form
+            className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto]"
+            onSubmit={e => { e.preventDefault(); setAppliedSearch(searchInput.trim()); setPage(1) }}
+          >
+            <Field label="Search action, entity ID, tx hash, or digest">
+              <input
+                type="search"
+                className={fieldClass}
+                value={searchInput}
+                onChange={e => setSearchInput(e.target.value)}
+                placeholder="e.g. LOAN_APPROVED, 0x..., loan ID"
+              />
+            </Field>
+            <Field label="Entity type">
+              <select
+                className={fieldClass}
+                value={entityFilter}
+                onChange={e => { setEntityFilter(e.target.value); setPage(1) }}
+              >
+                <option value="">All entity types</option>
+                <option value="Loan">Loan</option>
+                <option value="Repayment">Repayment</option>
+                <option value="Blockchain">Blockchain</option>
+                {(role === 'Admin' || role === 'Auditor') && <option value="User">User</option>}
+                {(role === 'Admin' || role === 'Auditor') && <option value="LoanProduct">LoanProduct</option>}
+              </select>
+            </Field>
+            <div className="flex items-end gap-2">
+              <Button type="submit" kind="secondary" disabled={busy}>Search</Button>
+              {(appliedSearch || entityFilter) && (
+                <Button kind="secondary" disabled={busy} onClick={() => { setSearchInput(''); setAppliedSearch(''); setEntityFilter(''); setPage(1) }}>
+                  Reset
+                </Button>
+              )}
+            </div>
+          </form>
+        </div>
+
+        <Table
+          columns={['Seq #', 'Event / Action', 'Actor & Role', 'Entity Type', 'Timestamp', 'Tx Hash', 'Current Hash', 'Details']}
+          rows={logs.map(entry => [
+            <span className="font-mono font-semibold tabular-nums">#{entry.sequenceNumber}</span>,
+            <div>
+              <strong>{formatAuditAction(entry.action)}</strong>
+              <p className="font-mono text-xs text-muted">{entry.action}</p>
+            </div>,
+            <div>
+              <Badge tone={entry.actorRole === 'Admin' ? 'blue' : entry.actorRole === 'Lender' ? 'teal' : entry.actorRole === 'Auditor' ? 'amber' : 'slate'}>
+                {entry.actorRole}
+              </Badge>
+              <p className="mt-1 font-mono text-xs text-muted" title={entry.actorId}>{shortHash(entry.actorId, 8, 4)}</p>
+            </div>,
+            <div>
+              <span className="font-medium">{entry.entityType}</span>
+              <p className="font-mono text-xs text-muted" title={entry.entityId}>{shortHash(entry.entityId, 8, 4)}</p>
+            </div>,
+            <span className="whitespace-nowrap text-sm tabular-nums">{stamp(entry.timestamp)}</span>,
+            entry.transactionHash ? (
+              <div>
+                <code className="font-mono text-xs" title={entry.transactionHash}>{shortHash(entry.transactionHash, 10, 6)}</code>
+                {entry.blockNumber !== null && <p className="font-mono text-xs text-muted tabular-nums">Block #{entry.blockNumber}</p>}
+              </div>
+            ) : <span className="text-muted">—</span>,
+            <code className="font-mono text-xs" title={entry.currentHash}>{shortHash(entry.currentHash, 10, 6)}</code>,
+            <button
+              className="min-h-11 whitespace-nowrap font-semibold text-brand"
+              onClick={() => void inspectRecord(entry)}
+            >
+              View Record
+            </button>,
+          ])}
+        />
+
+        {totalPages > 1 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-4">
+            <span className="text-sm text-muted tabular-nums">Page {page} of {totalPages}</span>
+            <div className="flex gap-2">
+              <Button kind="secondary" disabled={busy || page <= 1} onClick={() => void loadConnected(page - 1, entityFilter, appliedSearch)}>
+                Previous
+              </Button>
+              <Button kind="secondary" disabled={busy || page >= totalPages} onClick={() => void loadConnected(page + 1, entityFilter, appliedSearch)}>
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {selectedLog && (
+        <Modal title={`Audit Record #${selectedLog.sequenceNumber}`} close={() => setSelectedLog(null)}>
+          {detailBusy && <p className="mb-3 text-sm text-muted">Loading latest record details…</p>}
+          <dl className="grid gap-3 sm:grid-cols-2">
+            <div><dt className="text-xs text-muted">Action</dt><dd className="mt-1 font-semibold">{formatAuditAction(selectedLog.action)}</dd></div>
+            <div><dt className="text-xs text-muted">Event code</dt><dd className="mt-1 font-mono text-xs">{selectedLog.action}</dd></div>
+            <div><dt className="text-xs text-muted">Event ID</dt><dd className="mt-1 font-mono text-xs break-all">{selectedLog.eventId}</dd></div>
+            <div><dt className="text-xs text-muted">Timestamp</dt><dd className="mt-1 text-sm tabular-nums">{stamp(selectedLog.timestamp)}</dd></div>
+            <div><dt className="text-xs text-muted">Actor role</dt><dd className="mt-1 font-semibold">{selectedLog.actorRole}</dd></div>
+            <div><dt className="text-xs text-muted">Actor ID</dt><dd className="mt-1 font-mono text-xs break-all">{selectedLog.actorId}</dd></div>
+            <div><dt className="text-xs text-muted">Entity type</dt><dd className="mt-1 font-semibold">{selectedLog.entityType}</dd></div>
+            <div><dt className="text-xs text-muted">Entity ID</dt><dd className="mt-1 font-mono text-xs break-all">{selectedLog.entityId}</dd></div>
+          </dl>
+
+          <div className="mt-4 space-y-2 border-t border-line pt-4">
+            <div>
+              <dt className="text-xs text-muted">Previous SHA-256 hash</dt>
+              <dd className="mt-1 font-mono text-xs break-all text-ink">{selectedLog.previousHash}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">Current SHA-256 hash</dt>
+              <dd className="mt-1 font-mono text-xs break-all text-ink">{selectedLog.currentHash}</dd>
+            </div>
+            {selectedLog.transactionHash && (
+              <div>
+                <dt className="text-xs text-muted">Blockchain transaction hash</dt>
+                <dd className="mt-1 font-mono text-xs break-all text-ink">
+                  {selectedLog.transactionHash}{selectedLog.blockNumber !== null ? ` (Block #${selectedLog.blockNumber})` : ''}
+                </dd>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-4 border-t border-line pt-4">
+            <h3 className="text-sm font-bold">Recorded Event Details</h3>
+            {detailEntries.length ? (
+              <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+                {detailEntries.map(([k, v]) => (
+                  <div key={k} className="min-w-0">
+                    <dt className="text-xs text-muted">{k}</dt>
+                    <dd className="mt-0.5 break-all text-sm font-medium">
+                      {typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '—')}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="mt-2 text-sm text-muted">No extra metadata recorded for this event.</p>
+            )}
+          </div>
+        </Modal>
+      )}
+    </>
+  }
+
   const invalid = events.filter((_, i) => !integrity(events, i).valid)
   const selected = focus === null ? null : events[focus]
   const compare = focus === null ? null : integrity(events, focus)
@@ -260,11 +639,34 @@ function Documents({ docs, setDocs }: { docs: DemoDoc[]; setDocs: (docs: DemoDoc
     <Card className="overflow-hidden"><Table columns={['Document', 'Type and size', 'Uploaded', 'Demo CID', 'Verification', 'Actions']} rows={docs.map(d => [<strong className="break-words">{d.name}</strong>, `${d.type} · ${Math.max(.1, d.size / 1024).toFixed(1)} KB`, stamp(d.date), <code>{d.id}</code>, integrities[d.id] === undefined ? <Badge tone="slate">Not checked</Badge> : <Badge tone={integrities[d.id] ? 'green' : 'red'}>{integrities[d.id] ? 'Verified' : 'Failed'}</Badge>, <div className="grid min-w-36"><button className="min-h-11 text-left font-semibold text-brand" onClick={() => setResult(fail ? { ok: false, text: `Simulated retrieval failure for ${d.id}.` } : { ok: true, text: `Retrieved ${d.name} from session memory.`, download: d })}>Retrieve Document</button><button className="min-h-11 text-left font-semibold text-brand" onClick={() => { const readHash = demoHash(d.bytes + (fail ? ' simulated change' : '')); setIntegrities({ ...integrities, [d.id]: d.hash === readHash }); setResult({ ok: d.hash === readHash, text: `Original hash: ${d.hash} · Retrieved hash: ${readHash} · ${d.hash === readHash ? 'Integrity verified' : 'Verification failed'}.` }) }}>Verify Document Integrity</button></div>])}/></Card>
   </>
 }
-function Contract({ app, apps, select, events, change, go, onDisburse, busy }: { app: Application; apps: Application[]; select: (id: string) => void; events: LedgerEvent[]; change: (a: Application, event: string, ok?: boolean) => void; go: (s: string) => void; onDisburse?: (id: string) => void; busy?: boolean }) {
+function Contract({ app, apps, select, events, change, go, onDisburse, onRegister, token, busy }: { app: Application; apps: Application[]; select: (id: string) => void; events: LedgerEvent[]; change: (a: Application, event: string, ok?: boolean) => void; go: (s: string) => void; onDisburse?: (id: string) => Promise<void>; onRegister?: (id: string) => Promise<void>; token?: string; busy?: boolean }) {
   const [payment, setPayment] = useState(5000)
   const [notice, setNotice] = useState<{ ok: boolean; text: string }>()
+  const [chain, setChain] = useState<LoanBlockchainResponse | null>(null)
+  const [chainBusy, setChainBusy] = useState(false)
+
+  useEffect(() => {
+    if (!connected || !token || !app.id) { setChain(null); return }
+    let ignore = false
+    setChainBusy(true)
+    getLoanBlockchain(app.id, token)
+      .then(data => { if (!ignore) setChain(data) })
+      .catch(() => { if (!ignore) setChain(null) })
+      .finally(() => { if (!ignore) setChainBusy(false) })
+    return () => { ignore = true }
+  }, [app.id, app.status, app.disbursed, app.outstanding, app.repayments.length, app.blockchain?.transactionHash, token])
+
   const steps = ['Application Submitted', 'Lender Approval', 'Disbursement Condition Verified', 'Simulated Disbursement', 'Repayment Initiated', 'Repayment Updated', 'Loan Completed']
   const stage = app.disbursed ? app.outstanding === 0 ? 7 : app.repayments.length ? 6 : 4 : app.status === 'Approved' ? 3 : 1
+  const bc = chain?.stored ?? app.blockchain
+  const onChain = chain?.onChain
+  const onChainStatus = onChain?.onChainStatus ?? bc?.onChainStatus ?? (app.disbursed ? (app.outstanding === 0 ? 'Repaid' : 'Disbursed') : app.status === 'Approved' ? 'Approved' : app.status === 'Rejected' ? 'Rejected' : 'NotRegistered')
+  const repaidTotal = onChain?.amountRepaid ?? bc?.amountRepaid ?? Math.max(0, app.approved - app.outstanding)
+  const contractAddr = chain?.contractAddress ?? bc?.contractAddress ?? null
+  const netLabel = chain?.networkName ?? bc?.networkName ?? (connected ? 'Hardhat Local (31337)' : 'Demo Simulation')
+  const txHash = bc?.transactionHash ?? null
+  const blockNo = bc?.blockNumber ?? null
+
   function fail(text: string) { setNotice({ ok: false, text }); change(app, text, false) }
   function disburse() {
     if (app.status !== 'Approved' || !app.verified) { fail('Disbursement failed: lender approval and verified demo identity are required.'); return }
@@ -277,11 +679,62 @@ function Contract({ app, apps, select, events, change, go, onDisburse, busy }: {
     change({ ...app, outstanding: app.outstanding - amount, repayments: [...app.repayments, { amount, date: dateAt() }] }, app.outstanding === amount ? 'Loan completed' : 'Repayment updated')
     setNotice({ ok: true, text: `Simulated repayment of ${money(amount)} recorded.` })
   }
-  return <><Intro title="Smart Contract Loan Lifecycle" desc="Demonstrate contract rules without deploying code or moving funds." actions={<Field label="Demo loan"><select className={fieldClass} value={app.id} onChange={e => { select(e.target.value); setNotice(undefined) }}>{apps.map(a => <option key={a.id} value={a.id}>{a.id} · {a.status}</option>)}</select></Field>}/>
-    <Card className="p-5"><Heading title="Loan Lifecycle" aside={<Badge tone={tone(app.status)}>{app.status}</Badge>}/><ol className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{steps.map((s, i) => <li key={s} className={`flex items-center gap-2 rounded-lg border px-3 py-3 ${i < stage ? 'border-teal-200 bg-teal-50 text-teal-900' : 'border-line text-muted'}`}><span className="grid size-6 shrink-0 place-items-center rounded-full bg-white font-semibold">{i < stage ? <Icon name="check" size={15}/> : i + 1}</span>{s}</li>)}</ol></Card>
-    <div className="my-5 grid gap-4 sm:grid-cols-3"><Metric title="Approved amount" value={money(app.approved)} detail={`Loan ${app.id}`} icon="file"/><Metric title="Disbursed amount" value={money(app.disbursed)} detail="No funds transferred" icon="wallet" color="violet"/><Metric title="Outstanding balance" value={money(app.outstanding)} detail="Simulated principal balance" icon="target" color="teal"/></div>
-    <Card className="p-5"><Heading title="Transaction Controls" desc={onDisburse ? 'MongoDB-backed simulation. No contract is deployed and borrowers record their own repayments.' : `Demo contract address: ${demoHash(app.id)} · Simulated principal only`}/><div className="my-4 flex flex-wrap items-end gap-3"><Button kind="secondary" disabled={app.status !== 'Pending'} onClick={() => go('review')}>Approve Loan</Button><Button disabled={busy || (!!onDisburse && (app.status !== 'Approved' || !!app.disbursed))} onClick={() => onDisburse ? onDisburse(app.id) : disburse()}>Simulate Disbursement</Button>{!onDisburse && <><form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); repay(payment) }}><Field label="Repayment amount (₹)"><input type="number" min={1} required className={`${fieldClass} sm:w-36`} value={payment} onChange={e => setPayment(Number(e.target.value))}/></Field><Button type="submit">Make Repayment</Button></form><Button kind="secondary" onClick={() => app.disbursed ? repay(app.outstanding + 1) : app.status === 'Approved' ? fail('Invalid transaction rejected: repayment requires disbursement.') : disburse()}>Test Invalid Transaction</Button></>}</div>{notice && <Notice kind={notice.ok ? 'success' : 'error'}>{notice.text}</Notice>}</Card>
-    <Card className="mt-5 overflow-hidden"><div className="p-5"><Heading title="Contract Event History" aside={<Button kind="secondary" onClick={() => go('ledger')}>Open Blockchain Explorer</Button>}/></div><Table columns={['Event', 'Timestamp', 'Status']} rows={events.filter(e => e.loan === app.id).slice().reverse().map(e => [e.action, stamp(e.date), <Badge tone={e.ok ? 'green' : 'red'}>{e.ok ? 'Recorded' : 'Failed'}</Badge>])}/></Card>
+  async function handleConnectedDisburse() {
+    if (!onDisburse) return
+    setNotice(undefined)
+    try {
+      await onDisburse(app.id)
+      setNotice({ ok: true, text: 'Loan disbursed on FinTrustLoan smart contract and synced to MongoDB.' })
+    } catch (e) {
+      setNotice({ ok: false, text: errorText(e) })
+    }
+  }
+  async function handleRegisterOnChain() {
+    if (!onRegister) return
+    setNotice(undefined)
+    try {
+      await onRegister(app.id)
+      setNotice({ ok: true, text: `Loan ${app.id} registered on FinTrustLoan smart contract.` })
+    } catch (e) {
+      setNotice({ ok: false, text: errorText(e) })
+    }
+  }
+
+  const contractRows = connected
+    ? (bc?.transactions?.length
+      ? bc.transactions.slice().reverse().map(tx => [
+          <strong>{tx.action}</strong>,
+          <code className="text-xs break-all">{tx.transactionHash}</code>,
+          `#${tx.blockNumber}`,
+          tx.amount > 0 ? money(tx.amount) : '—',
+          stamp(tx.timestamp),
+          <Badge tone="green">Confirmed</Badge>,
+        ])
+      : (chain?.events ?? []).slice().reverse().map(ev => [
+          <strong>{ev.event}</strong>,
+          <code className="text-xs break-all">{ev.transactionHash}</code>,
+          `#${ev.blockNumber}`,
+          ev.args.amount ? money(Number(ev.args.amount)) : '—',
+          'On-chain event',
+          <Badge tone="green">Confirmed</Badge>,
+        ]))
+    : events.filter(e => e.loan === app.id).slice().reverse().map(e => [e.action, stamp(e.date), <Badge tone={e.ok ? 'green' : 'red'}>{e.ok ? 'Recorded' : 'Failed'}</Badge>])
+
+  return <><Intro title="Smart Contract Loan Lifecycle" desc={connected ? 'Live FinTrustLoan Solidity contract deployed on local Hardhat network.' : 'Demonstrate contract rules without deploying code or moving funds.'} actions={<Field label={connected ? 'Saved loan' : 'Demo loan'}><select className={fieldClass} value={app.id} onChange={e => { select(e.target.value); setNotice(undefined) }}>{apps.map(a => <option key={a.id} value={a.id}>{a.id} · {a.status}</option>)}</select></Field>}/>
+    <Card className="p-5"><Heading title="Loan Lifecycle" aside={<div className="flex flex-wrap gap-2"><Badge tone={tone(app.status)}>{app.status}</Badge>{connected && <Badge tone={onChainStatus === 'Rejected' ? 'red' : onChainStatus === 'NotRegistered' ? 'amber' : 'blue'}>On-Chain: {onChainStatus}</Badge>}</div>}/><ol className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{steps.map((s, i) => <li key={s} className={`flex items-center gap-2 rounded-lg border px-3 py-3 ${i < stage ? 'border-teal-200 bg-teal-50 text-teal-900' : 'border-line text-muted'}`}><span className="grid size-6 shrink-0 place-items-center rounded-full bg-white font-semibold">{i < stage ? <Icon name="check" size={15}/> : i + 1}</span>{s}</li>)}</ol></Card>
+    <div className="my-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Metric title="Approved amount" value={money(app.approved)} detail={`Loan ${app.id}`} icon="file"/><Metric title="Disbursed amount" value={money(app.disbursed)} detail={connected ? 'On-chain simulated principal' : 'No funds transferred'} icon="wallet" color="violet"/><Metric title="Repaid amount" value={money(repaidTotal)} detail={connected ? 'Recorded on contract' : 'Cumulative repaid'} icon="check" color="blue"/><Metric title="Outstanding balance" value={money(onChain?.outstandingBalance ?? app.outstanding)} detail="Remaining balance" icon="target" color="teal"/></div>
+    {connected && <Card className="mb-5 p-5">
+      <Heading title="On-Chain Contract Record" desc={chainBusy ? 'Querying local Hardhat RPC…' : chain?.error ? chain.error : chain?.enabled === false ? 'Local Hardhat node not configured on backend (set BLOCKCHAIN_RPC_URL, LOAN_CONTRACT_ADDRESS, BLOCKCHAIN_PRIVATE_KEY).' : `Network: ${netLabel}`} aside={bc?.syncStatus ? <Badge tone={bc.syncStatus === 'Synced' ? 'green' : bc.syncStatus === 'Failed' ? 'red' : 'slate'}>{bc.syncStatus}</Badge> : undefined}/>
+      <dl className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div><dt className="text-muted">Loan ID</dt><dd className="mt-1 font-semibold break-all">{app.id}</dd></div>
+        <div><dt className="text-muted">Contract address</dt><dd className="mt-1 font-semibold"><code>{contractAddr ?? 'Not configured'}</code></dd></div>
+        <div><dt className="text-muted">Latest transaction hash</dt><dd className="mt-1 font-semibold"><code className="break-all">{txHash ?? '—'}</code></dd></div>
+        <div><dt className="text-muted">Network &amp; block</dt><dd className="mt-1 font-semibold">{netLabel}{blockNo ? ` · Block #${blockNo}` : ''}</dd></div>
+      </dl>
+      {bc?.syncError && <div className="mt-4"><Notice kind="error">{bc.syncError}</Notice></div>}
+    </Card>}
+    <Card className="p-5"><Heading title="Transaction Controls" desc={connected ? `Connected to FinTrustLoan at ${contractAddr ?? 'local contract'} · ${netLabel}` : `Demo contract address: ${demoHash(app.id)} · Simulated principal only`}/><div className="my-4 flex flex-wrap items-end gap-3"><Button kind="secondary" disabled={app.status !== 'Pending'} onClick={() => go('review')}>Approve Loan</Button>{connected && onChainStatus === 'NotRegistered' && onRegister && <Button kind="secondary" disabled={busy} onClick={() => void handleRegisterOnChain()}>Register Loan On-Chain</Button>}<Button disabled={busy || (!!onDisburse && (app.status !== 'Approved' || !!app.disbursed))} onClick={() => onDisburse ? void handleConnectedDisburse() : disburse()}>Simulate Disbursement</Button>{!onDisburse && <><form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); repay(payment) }}><Field label="Repayment amount (₹)"><input type="number" min={1} required className={`${fieldClass} sm:w-36`} value={payment} onChange={e => setPayment(Number(e.target.value))}/></Field><Button type="submit">Make Repayment</Button></form><Button kind="secondary" onClick={() => app.disbursed ? repay(app.outstanding + 1) : app.status === 'Approved' ? fail('Invalid transaction rejected: repayment requires disbursement.') : disburse()}>Test Invalid Transaction</Button></>}</div>{notice && <Notice kind={notice.ok ? 'success' : 'error'}>{notice.text}</Notice>}</Card>
+    <Card className="mt-5 overflow-hidden"><div className="p-5"><Heading title="Contract Event History" aside={<Button kind="secondary" onClick={() => go('ledger')}>Open Blockchain Explorer</Button>}/></div>{contractRows.length ? <Table columns={connected ? ['Action', 'Transaction Hash', 'Block', 'Amount', 'Timestamp', 'Status'] : ['Event', 'Timestamp', 'Status']} rows={contractRows}/> : <p className="px-5 pb-5 text-muted">No smart contract events recorded for this loan yet.</p>}</Card>
   </>
 }
 function Reports({ apps }: { apps: Application[] }) {
@@ -298,17 +751,71 @@ function Reports({ apps }: { apps: Application[] }) {
     <Card className="mt-5 overflow-hidden"><div className="p-5"><Heading title="Confusion Matrix" desc="Target: SeriousDlqin2yrs · Awaiting held-out evaluation"/></div><Table columns={['Actual outcome', 'Predicted 0', 'Predicted 1']} rows={[[ 'Actual 0 · No serious delinquency', '—', '—' ], ['Actual 1 · Serious delinquency', '—', '—']]}/></Card>
   </>
 }
-type DemoUser = { name: string; email: string; role: Role; enabled: boolean }
-const initialUsers: DemoUser[] = [{ name: sample.name, email: sample.email, role: 'Borrower', enabled: true }, { name: 'Meera Patel', email: 'meera@example.test', role: 'Borrower', enabled: true }, { name: 'Priya Rao', email: 'priya@example.test', role: 'Lender', enabled: true }, { name: 'Rohan Mehta', email: 'rohan@example.test', role: 'Admin', enabled: true }]
+type DemoUser = { id?: string; name: string; email: string; phone?: string | null; role: Role; enabled: boolean }
+const initialUsers: DemoUser[] = [
+  { name: sample.name, email: sample.email, role: 'Borrower', enabled: true },
+  { name: 'Meera Patel', email: 'meera@example.test', role: 'Borrower', enabled: true },
+  { name: 'Priya Rao', email: 'priya@example.test', role: 'Lender', enabled: true },
+  { name: 'Rohan Mehta', email: 'rohan@example.test', role: 'Admin', enabled: true },
+  { name: 'Ananya Verma', email: 'ananya@example.test', role: 'Auditor', enabled: true },
+]
+const initialProducts: LoanProduct[] = [
+  { id: 'prod-1', name: 'Personal Flex Loan', description: 'Short-term unsecured personal installment credit.', minAmount: 10000, maxAmount: 500000, maxTenureMonths: 36, indicativeApr: 12, active: true },
+  { id: 'prod-2', name: 'Micro Business Credit', description: 'Working-capital installment line for small merchants.', minAmount: 25000, maxAmount: 1000000, maxTenureMonths: 48, indicativeApr: 14.5, active: true },
+]
 const statusCards = (apps: Application[]) => ['Pending', 'Approved', 'Rejected'].map(s => [s, apps.filter(a => a.status === s).length] as const)
-function WorkspaceOverview({ role, apps, events, users, docCount, go, open }: { role: Role; apps: Application[]; events: LedgerEvent[]; users: DemoUser[]; docCount: number; go: (s: string) => void; open: (a: Application) => void }) {
+function AuditorDashboard({ apps, events, auditStatus, go }: { apps: Application[]; events: LedgerEvent[]; auditStatus?: AuditStatusResponse | null; go: (s: string) => void }) {
+  const [inspecting, setInspecting] = useState<Application | null>(null)
+  const totalApproved = apps.reduce((n, a) => n + a.approved, 0)
+  const totalDisbursed = apps.reduce((n, a) => n + a.disbursed, 0)
+  const integrityText = connected
+    ? (auditStatus?.ledgerStatus ?? 'Checking…')
+    : (events.every((_, i) => integrity(events, i).valid) ? 'Verified' : 'Alert')
+  return <>
+    <Intro title="Auditor Dashboard" desc="Read-only loan inspection, repayment history, and tamper-evident ledger verification without borrower PII." actions={<Button kind="secondary" onClick={() => go('ledger')}>Verify Blockchain Ledger <Icon name="arrow" size={16}/></Button>}/>
+    <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <Metric title="Inspected loans" value={apps.length} detail="Read-only summary" icon="file"/>
+      <Metric title="Approved principal" value={money(totalApproved)} detail="Aggregate authorized principal" icon="check" color="teal"/>
+      <Metric title="Disbursed principal" value={money(totalDisbursed)} detail="Simulated disbursements" icon="wallet" color="violet"/>
+      <Metric title="Ledger integrity" value={<span className="text-lg">{integrityText}</span>} detail={connected ? `${auditStatus?.totalRecords ?? 0} persistent audit records` : 'Hash-linked records'} icon="chain" color="amber"/>
+    </div>
+    <Card className="overflow-hidden">
+      <div className="p-5"><Heading title="Read-Only Loan Inspection" desc="Loan lifecycle and transaction summary (borrower identity and income excluded)."/></div>
+      <Table columns={['Loan ID', 'Requested', 'Approved', 'Disbursed', 'Outstanding', 'Risk Band', 'Status', 'Action']} rows={apps.map(a => [<strong>{a.id}</strong>, money(a.amount), money(a.approved), money(a.disbursed), money(a.outstanding), <Badge tone={tone(a.risk ?? '')}>{a.risk ?? 'Not assessed'}</Badge>, <Badge tone={tone(a.status)}>{a.status}</Badge>, <button className="min-h-11 whitespace-nowrap font-semibold text-brand" onClick={() => setInspecting(a)}>Inspect Audit Record</button>])}/>
+    </Card>
+    {inspecting && <Modal title={`Audit Record · ${inspecting.id}`} close={() => setInspecting(null)}>
+      <dl className="grid grid-cols-2 gap-3">
+        {[['Status', inspecting.status], ['Created', dateLabel(inspecting.date)], ['Requested', money(inspecting.amount)], ['Approved', money(inspecting.approved)], ['Disbursed', money(inspecting.disbursed)], ['Outstanding', money(inspecting.outstanding)], ['Tenure', `${inspecting.tenure} months`], ['Risk band', inspecting.risk ?? 'Not assessed'], ...(inspecting.blockchain?.contractAddress ? [['On-chain status', inspecting.blockchain.onChainStatus], ['Contract', inspecting.blockchain.contractAddress]] : [])].map(([k, v]) => <div key={k}><dt className="text-muted">{k}</dt><dd className="font-semibold break-all">{v}</dd></div>)}
+      </dl>
+      {inspecting.blockchain?.transactionHash && <p className="mt-3 text-xs text-muted">Latest tx hash: <code className="break-all">{inspecting.blockchain.transactionHash}</code></p>}
+      <div className="mt-4 border-t border-line pt-4">
+        <Heading title="Repayment Transaction History" />
+        {inspecting.repayments.length ? <ul className="mt-2 space-y-2">{inspecting.repayments.map((r, idx) => <li key={idx} className="flex flex-wrap justify-between gap-2 text-sm"><span>{stamp(r.date)}{r.transactionHash ? ` · ${r.transactionHash.slice(0, 14)}…` : ''}</span><strong>{money(r.amount)}</strong></li>)}</ul> : <p className="mt-2 text-muted">No repayment transactions recorded.</p>}
+      </div>
+    </Modal>}
+  </>
+}
+function WorkspaceOverview({ role, apps, events, auditLogs = [], auditStatus, users, docCount, go, open }: { role: Role; apps: Application[]; events: LedgerEvent[]; auditLogs?: AuditLogEntry[]; auditStatus?: AuditStatusResponse | null; users: DemoUser[]; docCount: number; go: (s: string) => void; open: (a: Application) => void }) {
   const last = apps[0]
   const outstanding = apps.reduce((n, a) => n + a.outstanding, 0)
   const disbursed = apps.reduce((n, a) => n + a.disbursed, 0)
-  const data: [string, ReactNode, string][] = role === 'Admin' ? [['Registered demo users', users.length, 'users'], ['Borrowers', users.filter(u => u.role === 'Borrower').length, 'user'], ['Lenders', users.filter(u => u.role === 'Lender').length, 'user'], ['Loan applications', apps.length, 'file'], ['Successful events', events.filter(e => e.ok).length, 'check'], ['Failed transactions', events.filter(e => !e.ok).length, 'info'], ['Demo IPFS documents', docCount, 'folder'], ['Ledger integrity', <span className="text-lg">{events.every((_, i) => integrity(events, i).valid) ? 'Verified' : 'Alert'}</span>, 'chain']] : [['Total applications', apps.length, 'file'], ...statusCards(apps).filter(([s]) => role === 'Lender' || s !== 'Rejected').map(([s, n]): [string, ReactNode, string] => [`${s} applications`, n, s === 'Pending' ? 'clock' : 'shield']), [role === 'Borrower' ? 'Outstanding balance' : 'Simulated disbursement', money(role === 'Borrower' ? outstanding : disbursed), 'wallet']]
-  return <><Intro title={`${role === 'Admin' ? 'Administrator' : role} Dashboard`} desc={role === 'Borrower' ? 'Track your synthetic applications, credit insights and repayments.' : 'Monitor lending operations and activity in this demo workspace.'} actions={<Button onClick={() => go(role === 'Borrower' ? 'apply' : role === 'Lender' ? 'applications' : 'users')}>{role === 'Borrower' ? 'Apply for New Loan' : role === 'Lender' ? 'View Applications' : 'Manage Demo Users'} <Icon name="arrow" size={16}/></Button>}/>
-    <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{data.map(([title, value, icon], i) => <Metric key={title} title={title} value={value} detail="Demo workspace" icon={icon} color={['blue', 'amber', 'teal', 'violet'][i % 4]}/>)}</div>
-    {role === 'Lender' ? <Applications apps={apps} select={open}/> : <div className="grid gap-5 lg:grid-cols-2">{role === 'Borrower' && last && <Card className="p-5"><Heading title="Latest Application" aside={<Badge tone={tone(last.status)}>{last.status}</Badge>}/><p className="mt-3">{last.id} · {money(last.amount)} · {dateLabel(last.date)}</p><p className="mt-2 text-muted">Risk scenario: {last.risk ?? 'Not assessed'}</p><div className="my-5 border-t border-line pt-4"><Heading title="Repayment Overview" desc={`${money(disbursed - outstanding)} repaid of ${money(disbursed)} in simulated principal.`}/><Bars data={[['Outstanding principal', outstanding], ['Repaid principal', disbursed - outstanding]]}/></div><Button onClick={() => go('loans')}>Track My Loans</Button></Card>}<Card className="p-5"><Heading title="Recent Activity" desc="Events recorded during the lending demo"/><ol className="mt-4 space-y-4">{events.slice(-6).reverse().map(e => <li key={e.id} className="flex gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-brand"><Icon name={e.ok ? 'history' : 'info'} size={17}/></span><div><strong>{e.action}</strong><p className="mt-1 text-muted">{e.loan} · {stamp(e.date)}</p></div></li>)}</ol></Card></div>}
+  const liveLedgerStatus = auditStatus?.ledgerStatus ?? 'Checking…'
+  const failedAuditCount = auditLogs.filter(l => l.action.includes('FAILED')).length
+  const data: [string, ReactNode, string][] = role === 'Admin'
+    ? [
+        ['Registered users', users.length, 'users'],
+        ['Borrowers', users.filter(u => u.role === 'Borrower').length, 'user'],
+        ['Lenders', users.filter(u => u.role === 'Lender').length, 'user'],
+        ['Loan applications', apps.length, 'file'],
+        ['Audit records', connected ? (auditStatus?.totalRecords ?? 0) : events.filter(e => e.ok).length, 'check'],
+        ['Failed alerts (recent)', connected ? failedAuditCount : events.filter(e => !e.ok).length, 'info'],
+        ['Demo IPFS documents', docCount, 'folder'],
+        ['Ledger integrity', <span className="text-lg">{connected ? liveLedgerStatus : (events.every((_, i) => integrity(events, i).valid) ? 'Verified' : 'Alert')}</span>, 'chain'],
+      ]
+    : [['Total applications', apps.length, 'file'], ...statusCards(apps).filter(([s]) => role === 'Lender' || s !== 'Rejected').map(([s, n]): [string, ReactNode, string] => [`${s} applications`, n, s === 'Pending' ? 'clock' : 'shield']), [role === 'Borrower' ? 'Outstanding balance' : 'Simulated disbursement', money(role === 'Borrower' ? outstanding : disbursed), 'wallet']]
+  return <><Intro title={`${role === 'Admin' ? 'Administrator' : role} Dashboard`} desc={role === 'Borrower' ? 'Track your synthetic applications, credit insights and repayments.' : 'Monitor lending operations and activity in this workspace.'} actions={<Button onClick={() => go(role === 'Borrower' ? 'apply' : role === 'Lender' ? 'applications' : 'users')}>{role === 'Borrower' ? 'Apply for New Loan' : role === 'Lender' ? 'View Applications' : 'Manage Users & Roles'} <Icon name="arrow" size={16}/></Button>}/>
+    <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{data.map(([title, value, icon], i) => <Metric key={title} title={title} value={value} detail={connected ? 'Live workspace' : 'Demo workspace'} icon={icon} color={['blue', 'amber', 'teal', 'violet'][i % 4]}/>)}</div>
+    {role === 'Lender' ? <Applications apps={apps} select={open}/> : <div className="grid gap-5 lg:grid-cols-2">{role === 'Borrower' && last && <Card className="p-5"><Heading title="Latest Application" aside={<Badge tone={tone(last.status)}>{last.status}</Badge>}/><p className="mt-3">{last.id} · {money(last.amount)} · {dateLabel(last.date)}</p><p className="mt-2 text-muted">Risk scenario: {last.risk ?? (last.riskAssessment?.status === 'Failed' ? 'Assessment failed (retry available)' : 'Not assessed')}</p><div className="my-5 border-t border-line pt-4"><Heading title="Repayment Overview" desc={`${money(disbursed - outstanding)} repaid of ${money(disbursed)} in simulated principal.`}/><Bars data={[['Outstanding principal', outstanding], ['Repaid principal', disbursed - outstanding]]}/></div><Button onClick={() => go('loans')}>Track My Loans</Button></Card>}<Card className="p-5"><Heading title="Recent Activity" desc={connected ? 'Latest tamper-evident audit ledger records' : 'Events recorded during the lending demo'} aside={connected ? <button className="min-h-11 text-sm font-semibold text-brand" onClick={() => go('ledger')}>Open Ledger</button> : undefined}/>{connected ? (auditLogs.length ? <ol className="mt-4 space-y-4">{auditLogs.slice(0, 6).map(entry => <li key={entry.id} className="flex gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-brand"><Icon name={entry.action.includes('FAILED') ? 'info' : 'history'} size={17}/></span><div className="min-w-0"><strong>{formatAuditAction(entry.action)}</strong><p className="mt-1 truncate text-muted">#{entry.sequenceNumber} · {entry.entityType} ({shortHash(entry.entityId, 8, 4)}) · {stamp(entry.timestamp)}</p></div></li>)}</ol> : <p className="mt-4 text-muted">No recent audit records yet.</p>) : <ol className="mt-4 space-y-4">{events.slice(-6).reverse().map(e => <li key={e.id} className="flex gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-brand"><Icon name={e.ok ? 'history' : 'info'} size={17}/></span><div><strong>{e.action}</strong><p className="mt-1 text-muted">{e.loan} · {stamp(e.date)}</p></div></li>)}</ol>}</Card></div>}
   </>
 }
 function PaymentForm({ app, pay }: { app: Application; pay: (id: string, amount: number, requestId: string) => Promise<void> }) {
@@ -332,15 +839,17 @@ function Tracking({ apps, repayments, go, pay }: { apps: Application[]; repaymen
       const s = a.schedule
       const due = s?.nextDueDate ? s.nextDueDate.slice(0, 10) : !pay && a.outstanding ? dateLabel(new Date(new Date(a.repayments.at(-1)?.date ?? a.date).getTime() + 30 * 86400000).toISOString()) : '—'
       const rows = [['Approved amount', money(a.approved)], ['Disbursed amount', money(a.disbursed)], ['Outstanding amount', money(a.outstanding)], ['Next simulated due', due],
+        ...(a.blockchain?.contractAddress ? [['On-chain contract status', a.blockchain.onChainStatus]] : []),
         ...(s ? [['Paid this month', money(s.paidThisMonth)], ['Remaining through this month', money(s.remainingThisMonth)]] : [])]
       return <Card key={a.id} className="p-5"><Heading title={a.id} aside={<Badge tone="green">{a.disbursed ? a.outstanding ? 'Disbursed' : 'Completed' : 'Approved'}</Badge>}/>
         <dl className="my-4 grid gap-2">{rows.map(([label, amount]) => <div key={label} className="flex justify-between gap-2"><dt className="text-muted">{label}</dt><dd className="font-semibold">{amount}</dd></div>)}</dl>
+        {a.blockchain?.transactionHash && <p className="mb-3 text-xs text-muted">Latest contract tx: <code className="break-all">{a.blockchain.transactionHash}</code></p>}
         {s?.nextDueDate && <div className="mb-4"><Notice kind={s.overdue ? 'error' : 'info'}>{s.overdue ? 'Overdue installment' : 'Payment reminder'}: {money(s.nextDueAmount)} due {due} (UTC).</Notice></div>}
         <p className="mb-2">{progress.toFixed(0)}% repaid</p><div className="h-2 rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-600" style={{ width: `${progress}%` }}/></div>
         {pay && a.outstanding > 0 && <PaymentForm app={a} pay={pay}/>}
       </Card>
     })}{!active.length && <Card className="p-5"><Heading title="No approved loans yet" desc="Approved loans will appear here after a lender reviews your demo application."/><div className="mt-4"><Button onClick={() => go('apply')}>Start an Application</Button></div></Card>}</div>}
-    <Card className="overflow-hidden"><div className="p-5"><Heading title="Completed Repayments"/></div><Table columns={['Loan ID', 'Date', 'Amount', 'Status']} rows={entries.map(e => [e.id, stamp(e.date), money(e.amount), <Badge tone="green">Recorded</Badge>])}/></Card></>
+    <Card className="overflow-hidden"><div className="p-5"><Heading title="Completed Repayments"/></div><Table columns={['Loan ID', 'Date', 'Amount', 'Tx Hash', 'Status']} rows={entries.map(e => [e.id, stamp(e.date), money(e.amount), e.transactionHash ? <code className="text-xs">{e.transactionHash.slice(0, 14)}…</code> : '—', <Badge tone="green">Recorded</Badge>])}/></Card></>
 }
 function Support({ token, admin }: { token: string; admin: boolean }) {
   const [tickets, setTickets] = useState<Ticket[]>([])
@@ -371,7 +880,114 @@ function Support({ token, admin }: { token: string; admin: boolean }) {
     <div className="grid gap-4">{tickets.map(t => <Card key={t.id} className="p-5"><Heading title={t.subject} desc={dateLabel(t.createdAt)} aside={<Badge tone={t.reply ? 'green' : 'amber'}>{t.reply ? 'Answered' : 'Open'}</Badge>}/><p className="my-3 whitespace-pre-wrap break-words">{t.message}</p>{t.reply ? <Notice><strong>Customer care: </strong>{t.reply}</Notice> : admin && <form className="grid gap-2" onSubmit={e => void send(e, t)}><Field label="Response"><textarea name="reply" maxLength={2000} required className={fieldClass}/></Field><div><Button type="submit" disabled={busy}>Send Response</Button></div></form>}</Card>)}</div>
     {!tickets.length && !busy && !error && <Card className="p-5"><Heading title="No tickets yet"/></Card>}{cursor && <div className="mt-4"><Button kind="secondary" disabled={busy} onClick={() => void refresh(cursor)}>Load More Tickets</Button></div>}</>}</>
 }
-const knownPages = ['overview', 'profile', 'identity', 'apply', 'assessment', 'recommendation', 'loans', 'repayments', 'ledger', 'documents', 'settings', 'applications', 'approved', 'rejected', 'review', 'contract', 'reports', 'users', 'home', 'login', 'register', 'support']
+function AdminUsers({ users, setUsers, token, onApiError }: { users: DemoUser[]; setUsers: (u: DemoUser[] | ((prev: DemoUser[]) => DemoUser[])) => void; token?: string; onApiError: (e: unknown) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+  async function refresh() {
+    if (!token) return
+    setBusy(true); setErr('')
+    try {
+      const data = await listUsers(token)
+      setUsers(data.users.map(u => ({ id: u.id, name: u.name, email: u.email, phone: u.phone, role: u.role, enabled: u.status !== 'Disabled' })))
+    } catch (e) { onApiError(e) } finally { setBusy(false) }
+  }
+  useEffect(() => { if (connected && token) void refresh() }, [token])
+  async function create(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setErr(''); setMsg('')
+    const form = e.currentTarget
+    const data = new FormData(form)
+    const name = String(data.get('name') ?? '').trim()
+    const email = String(data.get('email') ?? '').trim().toLowerCase()
+    const phone = String(data.get('phone') ?? '').trim()
+    const role = String(data.get('role') ?? 'Borrower') as Role
+    const password = String(data.get('password') ?? '')
+    if (!connected) {
+      setUsers(list => [{ name, email, phone, role, enabled: true }, ...list.filter(u => u.email !== email)])
+      setMsg(`Created demo ${role} user ${email}.`); form.reset(); return
+    }
+    if (!token) return
+    setBusy(true)
+    try {
+      const { user } = await createUserAccount(token, { name, email, ...(phone ? { phone } : {}), role, password })
+      setUsers(list => [{ id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role, enabled: user.status !== 'Disabled' }, ...list])
+      setMsg(`Provisioned ${user.role} account for ${user.email}.`); form.reset()
+    } catch (error) { setErr(errorText(error)) } finally { setBusy(false) }
+  }
+  async function update(u: DemoUser, patch: { role?: Role; enabled?: boolean }) {
+    if (!connected || !u.id || !token) {
+      setUsers(list => list.map(item => item === u ? { ...item, ...patch } : item)); return
+    }
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      const { user } = await updateUserAccount(token, u.id, { ...(patch.role ? { role: patch.role } : {}), ...(patch.enabled !== undefined ? { status: patch.enabled ? 'Active' : 'Disabled' } : {}) })
+      setUsers(list => list.map(item => item.id === u.id ? { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role, enabled: user.status !== 'Disabled' } : item))
+      setMsg(`Updated ${user.email} (${user.role} · ${user.status}).`)
+    } catch (error) { setErr(errorText(error)) } finally { setBusy(false) }
+  }
+  return <>
+    <Intro title="User & Role Management" desc="Provision accounts, assign authorized roles, and manage workspace access." actions={connected && token ? <Button kind="secondary" disabled={busy} onClick={() => void refresh()}>Refresh Users</Button> : undefined}/>
+    <Card className="mb-5 p-5">
+      <Heading title="Create Authorized User" desc={connected ? 'Admin-only endpoint for provisioning Borrower, Lender, Admin, and Auditor accounts.' : 'Add a synthetic demo user account.'}/>
+      <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5" onSubmit={e => void create(e)}>
+        <Field label="Full name"><input name="name" required className={fieldClass} placeholder="Sample name"/></Field>
+        <Field label="Email"><input name="email" type="email" required className={fieldClass} placeholder="staff@example.test"/></Field>
+        <Field label="Phone"><input name="phone" className={fieldClass} placeholder="+91 98000 00002"/></Field>
+        <Field label="Authorized role"><select name="role" className={fieldClass} defaultValue="Lender">{(['Borrower', 'Lender', 'Admin', 'Auditor'] as Role[]).map(r => <option key={r} value={r}>{r}</option>)}</select></Field>
+        <Field label="Password (12+ chars)"><input name="password" type="password" minLength={connected ? 12 : 6} required className={fieldClass} placeholder="12+ characters"/></Field>
+        <div className="sm:col-span-2 lg:col-span-5"><Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Create User'}</Button></div>
+      </form>
+      {msg && <div className="mt-4"><Notice kind="success">{msg}</Notice></div>}
+      {err && <div className="mt-4"><Notice kind="error">{err}</Notice></div>}
+    </Card>
+    <Card className="overflow-hidden"><Table columns={['Name', 'Email', 'Role', 'Status', 'Actions']} rows={users.map(u => [u.name, u.email, <select aria-label={`Role for ${u.email}`} className="min-h-10 rounded-lg border border-line bg-white px-2 py-1" disabled={busy} value={u.role} onChange={e => void update(u, { role: e.target.value as Role })}>{(['Borrower', 'Lender', 'Admin', 'Auditor'] as Role[]).map(r => <option key={r} value={r}>{r}</option>)}</select>, <Badge tone={u.enabled ? 'green' : 'slate'}>{u.enabled ? 'Active' : 'Disabled'}</Badge>, <button disabled={busy} className="min-h-11 font-semibold text-brand" onClick={() => void update(u, { enabled: !u.enabled })}>{u.enabled ? 'Disable user' : 'Enable user'}</button>])}/></Card>
+  </>
+}
+function AdminProducts({ products, setProducts, token, onApiError }: { products: LoanProduct[]; setProducts: (p: LoanProduct[] | ((prev: LoanProduct[]) => LoanProduct[])) => void; token?: string; onApiError: (e: unknown) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+  async function refresh() {
+    if (!token) return
+    setBusy(true)
+    try { const data = await listProducts(token); setProducts(data.products) } catch (e) { onApiError(e) } finally { setBusy(false) }
+  }
+  useEffect(() => { if (connected && token) void refresh() }, [token])
+  async function add(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setErr(''); setMsg('')
+    const form = e.currentTarget
+    const d = new FormData(form)
+    const body = { name: String(d.get('name') ?? '').trim(), description: String(d.get('description') ?? '').trim(), minAmount: Number(d.get('minAmount')), maxAmount: Number(d.get('maxAmount')), maxTenureMonths: Number(d.get('maxTenureMonths')), indicativeApr: Number(d.get('indicativeApr')), active: true }
+    if (!connected) { setProducts(list => [{ ...body, id: `prod-${list.length + 1}` }, ...list]); setMsg(`Added ${body.name}.`); form.reset(); return }
+    if (!token) return
+    setBusy(true)
+    try { const { product } = await createLoanProduct(token, body); setProducts(list => [product, ...list]); setMsg(`Saved product ${product.name}.`); form.reset() } catch (e) { setErr(errorText(e)) } finally { setBusy(false) }
+  }
+  async function toggle(p: LoanProduct) {
+    if (!connected || !token) { setProducts(list => list.map(x => x.id === p.id ? { ...x, active: !x.active } : x)); return }
+    setBusy(true); setErr('')
+    try { const { product } = await updateLoanProduct(token, p.id, { active: !p.active }); setProducts(list => list.map(x => x.id === p.id ? product : x)) } catch (e) { setErr(errorText(e)) } finally { setBusy(false) }
+  }
+  return <>
+    <Intro title="Loan Products" desc="Configure simulated loan offerings and parameters."/>
+    <Card className="mb-5 p-5">
+      <Heading title="Add Loan Product"/>
+      <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3" onSubmit={e => void add(e)}>
+        <Field label="Product name"><input name="name" required className={fieldClass} placeholder="Education Bridge Loan"/></Field>
+        <Field label="Description"><input name="description" required className={fieldClass} placeholder="Short-term installment plan"/></Field>
+        <Field label="Indicative APR (%)"><input name="indicativeApr" type="number" step="0.1" min={0} max={60} defaultValue={12} required className={fieldClass}/></Field>
+        <Field label="Min amount (₹)"><input name="minAmount" type="number" min={1000} defaultValue={10000} required className={fieldClass}/></Field>
+        <Field label="Max amount (₹)"><input name="maxAmount" type="number" min={1000} defaultValue={250000} required className={fieldClass}/></Field>
+        <Field label="Max tenure (months)"><input name="maxTenureMonths" type="number" min={1} max={120} defaultValue={36} required className={fieldClass}/></Field>
+        <div className="sm:col-span-2 lg:col-span-3"><Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Create Product'}</Button></div>
+      </form>
+      {msg && <div className="mt-4"><Notice kind="success">{msg}</Notice></div>}
+      {err && <div className="mt-4"><Notice kind="error">{err}</Notice></div>}
+    </Card>
+    <Card className="overflow-hidden"><Table columns={['Product', 'Amount Range', 'Max Tenure', 'Indicative APR', 'Status', 'Action']} rows={products.map(p => [<div><strong>{p.name}</strong><p className="text-xs text-muted">{p.description}</p></div>, `${money(p.minAmount)} – ${money(p.maxAmount)}`, `${p.maxTenureMonths} months`, `${p.indicativeApr}%`, <Badge tone={p.active ? 'green' : 'slate'}>{p.active ? 'Active' : 'Paused'}</Badge>, <button disabled={busy} className="min-h-11 font-semibold text-brand" onClick={() => void toggle(p)}>{p.active ? 'Pause' : 'Activate'}</button>])}/></Card>
+  </>
+}
+const knownPages = ['overview', 'profile', 'identity', 'apply', 'assessment', 'recommendation', 'loans', 'repayments', 'ledger', 'documents', 'settings', 'applications', 'approved', 'rejected', 'review', 'contract', 'reports', 'users', 'products', 'home', 'login', 'register', 'support']
 function pageFromHash() { const hash = window.location.hash.slice(1); return knownPages.includes(hash) ? hash : 'assessment' }
 export default function App() {
   const [page, setPage] = useState(pageFromHash)
@@ -384,9 +1000,10 @@ export default function App() {
   const [events, setEvents] = useState(initialEvents)
   const [docs, setDocs] = useState([initialDoc])
   const [users, setUsers] = useState(initialUsers)
+  const [products, setProducts] = useState<LoanProduct[]>(initialProducts)
   const [form, setForm] = useState(sample)
   const [profile, setProfile] = useState({ name: sample.name, email: sample.email })
-  const [activeUser, setActiveUser] = useState(initialUsers[0])
+  const [activeUser, setActiveUser] = useState<DemoUser>(initialUsers[0])
   const [formDocs, setFormDocs] = useState<string[]>([])
   const [identity, setIdentity] = useState('Pending')
   const [badCredential, setBadCredential] = useState(false)
@@ -394,9 +1011,12 @@ export default function App() {
   const [switcher, setSwitcher] = useState(false)
   const [toast, setToast] = useState('')
   const [session, setSession] = useState<Session | null>(null)
+  const [checkingSession, setCheckingSession] = useState(connected)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(false)
   const [apiError, setApiError] = useState('')
+  const [auditStatus, setAuditStatus] = useState<AuditStatusResponse | null>(null)
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const token = session?.accessToken
   const main = useRef<HTMLElement>(null)
   const app = apps.find(a => a.id === appId) ?? apps[0]
@@ -409,6 +1029,12 @@ export default function App() {
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
+  useEffect(() => {
+    if (!connected) return
+    let ignore = false
+    restoreSession().then(s => { if (!ignore) onSession(s, !['login', 'register', 'home'].includes(pageFromHash())) }, () => {}).finally(() => { if (!ignore) setCheckingSession(false) })
+    return () => { ignore = true }
+  }, [])
   function go(next: string) {
     setPage(next); setToast(''); setDrawer(false); setApiError('')
     window.history.pushState(null, '', `#${next}`)
@@ -416,24 +1042,44 @@ export default function App() {
     requestAnimationFrame(() => main.current?.focus({ preventScroll: true }))
   }
   function signOut() {
+    if (connected) void logoutSession(token).catch(() => {})
     setSession(null); setApps([]); setAppId(''); setSwitcher(false)
     setRole('Borrower'); setActiveUser(initialUsers[0]); setForm(sample); setProfile({ name: sample.name, email: sample.email }); setFormDocs([]); setIdentity('Pending')
     go('login')
   }
-  function onSession(s: Session) {
+  function onSession(s: Session, keepRoute = false) {
     const { user } = s
-    setSession(s); setApps([]); setAppId(''); setRole(user.role); setActiveUser({ ...user, enabled: true })
-    setProfile({ name: user.name, email: user.email }); setForm({ ...sample, name: user.name, email: user.email }); setFormDocs([]); go('overview')
+    setSession(s); setApps([]); setAppId(''); setRole(user.role); setActiveUser({ ...user, enabled: user.status !== 'Disabled' })
+    setProfile({ name: user.name, email: user.email }); setForm({ ...sample, name: user.name, email: user.email }); setFormDocs([])
+    if (!keepRoute) go('overview')
   }
   function applyApiError(e: unknown) {
     if (e instanceof RequestError && e.status === 401) { signOut(); setToast('Your session expired. Sign in again.'); return }
     setApiError(errorText(e))
   }
+  async function refreshAuditOverview(activeToken?: string) {
+    if (!connected || !activeToken) return
+    try {
+      const [statusData, listData] = await Promise.all([
+        getAuditLedgerStatus(activeToken),
+        listAuditLogs(activeToken, { page: 1, limit: 6 }),
+      ])
+      setAuditStatus(statusData)
+      setAuditLogs(listData.logs)
+    } catch {
+      // Errors on dedicated audit views are surfaced directly inside Ledger.
+    }
+  }
   useEffect(() => {
-    if (!token) return
+    if (!token) {
+      setAuditStatus(null)
+      setAuditLogs([])
+      return
+    }
     let ignore = false
     setLoading(true); setApiError('')
     loadLoans(token).then(rows => { if (!ignore) setApps(rows) }, e => { if (!ignore) applyApiError(e) }).finally(() => { if (!ignore) setLoading(false) })
+    void refreshAuditOverview(token)
     return () => { ignore = true; setLoading(false) }
   }, [token])
   async function updateLoan(path: string, method: string, body: object | undefined, message: string, next?: string) {
@@ -444,6 +1090,7 @@ export default function App() {
       const updated = toApp(loan)
       setApps(list => list.some(a => a.id === updated.id) ? list.map(a => a.id === updated.id ? updated : a) : [updated, ...list])
       setAppId(updated.id)
+      void refreshAuditOverview(token)
       if (next) go(next)
       setToast(message)
     } catch (e) { applyApiError(e); throw e } finally { setBusy(false) }
@@ -467,11 +1114,13 @@ export default function App() {
   function open(a: Application) { setAppId(a.id); if (a.risk) viewRisk(a.risk); go('review') }
   const supportLink: [string, string, string] = ['Customer Care', 'info', 'support']
   const links = role === 'Borrower' || role === 'Admin' ? [...navs[role].slice(0, -1), [...navs[role].at(-1)!, supportLink]] : navs[role]
-  const restricted = role === 'Borrower' ? ['applications', 'approved', 'rejected', 'review', 'contract', 'users'] : role === 'Lender' ? ['users', 'identity', 'apply', 'profile', 'loans', 'repayments', 'support'] : role === 'Auditor' ? knownPages.filter(p => !['overview', 'ledger', 'reports'].includes(p)) : ['identity', 'apply', 'profile', 'loans', 'repayments']
-  const current = restricted.includes(page) ? 'overview' : page
-  const label = links.flat().find(l => l[2] === current)?.[0] ?? ({ review: 'Application Review', reports: 'Model Evaluation', recommendation: 'Loan Recommendations' } as Record<string, string>)[current] ?? 'Workspace'
+  const restricted = role === 'Borrower' ? ['applications', 'approved', 'rejected', 'review', 'contract', 'users', 'products', 'reports'] : role === 'Lender' ? ['users', 'products', 'identity', 'apply', 'profile', 'loans', 'repayments', 'support'] : role === 'Auditor' ? knownPages.filter(p => !['overview', 'ledger', 'reports'].includes(p)) : ['identity', 'apply', 'profile', 'loans', 'repayments', 'contract']
+  const accessDenied = restricted.includes(page)
+  const current = accessDenied ? 'overview' : page
+  const label = links.flat().find(l => l[2] === current)?.[0] ?? ({ review: 'Application Review', reports: 'Model Evaluation', recommendation: 'Loan Recommendations', products: 'Loan Products' } as Record<string, string>)[current] ?? 'Workspace'
   if (page === 'home') return <Landing enter={() => go('assessment')} auth={m => go(m.toLowerCase())}/>
-  if (page === 'login' || page === 'register' || (connected && !session && page !== 'assessment')) return <><Auth key={page} mode={page === 'register' ? 'Register' : 'Login'} setMode={m => go(m.toLowerCase())} enter={enter} onSession={onSession} back={() => go('home')}/>{toast && <div className="mx-auto max-w-lg px-5"><Notice kind="error">{toast}</Notice></div>}</>
+  if (checkingSession && page !== 'assessment') return <main className="mx-auto max-w-lg px-5 py-14"><Card className="p-6"><Notice>Restoring your session…</Notice></Card></main>
+  if (page === 'login' || page === 'register' || (connected && !session && page !== 'assessment')) return <><Auth key={page} mode={page === 'register' ? 'Register' : 'Login'} setMode={m => go(m.toLowerCase())} enter={enter} onSession={s => onSession(s)} users={users} back={() => go('home')}/>{toast && <div className="mx-auto max-w-lg px-5"><Notice kind="error">{toast}</Notice></div>}</>
   const sidebar = <aside className="flex h-full w-[238px] shrink-0 flex-col overflow-y-auto bg-[#10253f] text-[#c5d4e8]" aria-label={`${role} workspace`}>
     <button className="mx-3 my-3.5 flex min-h-14 items-center rounded-lg px-3 text-left focus-visible:outline-white" onClick={() => go('home')} aria-label="SmartLend AI home"><Logo light/></button>
     <nav className="flex-1 px-3 pb-4" aria-label="Workspace navigation">
@@ -482,27 +1131,29 @@ export default function App() {
   return <div className="min-h-screen lg:pl-[238px]">
     <div className="fixed inset-y-0 left-0 z-20 hidden lg:block">{sidebar}</div>
     {drawer && <Modal title="Workspace navigation" close={() => setDrawer(false)}><div className="-mx-2 max-h-[65dvh] overflow-auto rounded-lg">{sidebar}</div></Modal>}
-    <header className="border-b border-line bg-white"><div className="mx-auto flex min-h-[68px] max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-7 lg:px-8"><div className="flex min-w-0 items-center gap-2 text-muted"><button className="grid size-11 shrink-0 place-items-center rounded-lg border border-line lg:hidden" aria-label="Open navigation" onClick={() => setDrawer(true)}><Icon name="menu"/></button><span className="hidden sm:inline">{role} Workspace</span><span className="hidden sm:inline"><Icon name="chevron" size={14}/></span><span className="truncate font-semibold text-ink">{label}</span></div><div className="flex items-center gap-3"><span className="hidden sm:inline-flex"><Badge tone="amber"><span className="size-1.5 rounded-full bg-amber-600"/> Demo Mode</Badge></span><button onClick={() => setSwitcher(true)} className="flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-1.5 text-left hover:bg-slate-50" aria-label="Open demo workspace menu"><span className="grid size-9 place-items-center rounded-full bg-[#e9efff] font-bold text-blue-800">{activeUser.name.split(' ').map(x => x[0]).slice(0, 2).join('').toUpperCase()}</span><span className="hidden xl:block"><strong className="block">{activeUser.name}</strong><span className="block text-xs text-muted">{role}</span></span><Icon name="down" size={15}/></button></div></div></header>
+    <header className="border-b border-line bg-white"><div className="mx-auto flex min-h-[68px] max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-7 lg:px-8"><div className="flex min-w-0 items-center gap-2 text-muted"><button className="grid size-11 shrink-0 place-items-center rounded-lg border border-line lg:hidden" aria-label="Open navigation" onClick={() => setDrawer(true)}><Icon name="menu"/></button><span className="hidden sm:inline">{role} Workspace</span><span className="hidden sm:inline"><Icon name="chevron" size={14}/></span><span className="truncate font-semibold text-ink">{label}</span></div><div className="flex items-center gap-3"><span className="hidden sm:inline-flex"><Badge tone={connected ? 'blue' : 'amber'}><span className={`size-1.5 rounded-full ${connected ? 'bg-blue-600' : 'bg-amber-600'}`}/> {connected ? 'Connected' : 'Demo Mode'}</Badge></span><button onClick={() => setSwitcher(true)} className="flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-1.5 text-left hover:bg-slate-50" aria-label="Open workspace account menu"><span className="grid size-9 place-items-center rounded-full bg-[#e9efff] font-bold text-blue-800">{activeUser.name.split(' ').map(x => x[0]).slice(0, 2).join('').toUpperCase()}</span><span className="hidden xl:block"><strong className="block">{activeUser.name}</strong><span className="block text-xs text-muted">{role}</span></span><Icon name="down" size={15}/></button><Button kind="secondary" onClick={signOut}>Logout</Button></div></div></header>
     <main ref={main} tabIndex={-1} className="mx-auto max-w-[1600px] px-4 pb-8 pt-6 focus:outline-none sm:px-7 lg:px-8 lg:pt-7">
+      {accessDenied && <div className="mb-5"><Notice kind="error">Access denied: your {role} account is not authorized to view that dashboard or route.</Notice></div>}
       {toast && <div className="mb-5"><Notice>{toast}</Notice></div>}
       {apiError && <div className="mb-5"><Notice kind="error">{apiError} {token && <button className="min-h-11 font-semibold underline" onClick={() => { setApiError(''); setLoading(true); void loadLoans(token).then(setApps, applyApiError).finally(() => setLoading(false)) }}>Reload loans</button>}</Notice></div>}
       {loading && <div className="mb-5"><Notice>Loading saved loans…</Notice></div>}
       {current === 'assessment' && <Assessment risk={risk} setRisk={viewRisk} app={selectedApp} go={go} created={scenarioDate} busy={busy} onAssess={connected ? id => { void updateLoan(`/loans/${id}/assess`, 'POST', undefined, 'AI risk assessment updated.').catch(() => {}) } : undefined}/>}
       {current === 'recommendation' && <Recommendation app={selectedApp}/>}
-      {current === 'overview' && (role === 'Auditor' ? <><Intro title="Auditor Dashboard" desc="Read-only loan summaries without borrower financial information."/><Card className="overflow-hidden"><Table columns={['Loan ID', 'Requested', 'Status']} rows={apps.map(a => [a.id, money(a.amount), a.status])}/></Card></> : <WorkspaceOverview role={role} apps={role === 'Borrower' ? myApps : apps} events={connected ? [] : role === 'Borrower' ? events.filter(e => myApps.some(a => a.id === e.loan)) : events} users={connected ? [] : users} docCount={connected ? 0 : docs.length} go={go} open={open}/>)}
+      {current === 'overview' && (role === 'Auditor' ? <AuditorDashboard apps={apps} events={events} auditStatus={auditStatus} go={go}/> : <WorkspaceOverview role={role} apps={role === 'Borrower' ? myApps : apps} events={connected ? [] : role === 'Borrower' ? events.filter(e => myApps.some(a => a.id === e.loan)) : events} auditLogs={auditLogs} auditStatus={auditStatus} users={users} docCount={connected ? 0 : docs.length} go={go} open={open}/>)}
       {current === 'reports' && <Reports apps={role === 'Borrower' ? myApps : apps}/>}
       {current === 'identity' && <><Intro title="Digital Identity Verification" desc="Verify a synthetic digital credential before submitting a loan application."/><div className="mb-5"><Notice>This is a demo digital credential, not government identity verification. No real signature is checked.</Notice></div><Card className="p-6"><Heading title="Demo Identity Profile" aside={<Badge tone={tone(identity)}>{identity === 'Verified' ? 'Verification Successful' : `Verification ${identity}`}</Badge>}/><dl className="my-5 grid gap-4 sm:grid-cols-2">{[['Credential holder', profile.name], ['Credential ID', `DEMO-${demoHash(profile.email).slice(2)}`], ['Credential issuer', 'SmartLend Demo Authority'], ['Created', dateLabel(sessionDate)], ['Digital signature status', identity === 'Verified' ? 'Valid (simulated)' : identity === 'Failed' ? 'Invalid (simulated)' : 'Not checked']].map(([k, v]) => <div key={k}><dt className="text-muted">{k}</dt><dd className="mt-1 font-semibold">{v}</dd></div>)}</dl><label className="mb-4 flex min-h-11 items-center gap-2"><input type="checkbox" checked={badCredential} onChange={e => { setBadCredential(e.target.checked); setIdentity('Pending') }}/> Test a failed demo credential</label><div className="flex flex-wrap gap-3"><Button onClick={() => setIdentity(badCredential ? 'Failed' : 'Verified')}>Verify Identity</Button>{identity === 'Verified' && <Button kind="secondary" onClick={() => go('apply')}>Continue to Application</Button>}</div>{identity === 'Failed' && <div className="mt-4"><Notice kind="error">The simulated signature is invalid. Clear the failure test and verify again.</Notice></div>}</Card></>}
       {current === 'apply' && <LoanForm form={form} setForm={setForm} savedDocs={formDocs} setDocs={setFormDocs} verified={connected || identity === 'Verified'} go={go} save={() => setToast('Draft kept in this browser session. It will reset on refresh.')} submit={submit} busy={busy}/>}
       {['applications', 'approved', 'rejected'].includes(current) && <><Intro title={label} desc="Search and review synthetic applications and their demo decisions."/><Applications key={current} apps={apps} select={open} fixed={current === 'approved' ? 'Approved' : current === 'rejected' ? 'Rejected' : undefined}/></>}
-      {current === 'review' && (app ? <Review key={app.id} app={app} go={go} busy={busy} onAssess={connected ? id => { void updateLoan(`/loans/${id}/assess`, 'POST', undefined, 'AI risk assessment updated.').catch(() => {}) } : undefined} decide={(status, reason) => { if (connected) void updateLoan(`/loans/${app.id}/decision`, 'PATCH', { status, reason }, 'Decision saved.').catch(() => {}); else change({ ...app, status, reason, approved: status === 'Approved' ? app.amount : 0 }, status === 'Approved' ? 'Lender approval' : 'Lender rejection') }}/> : <Notice>No application to review yet.</Notice>)}
-      {current === 'contract' && (app && (!connected || role === 'Lender') ? <Contract app={app} apps={apps} select={setAppId} events={connected ? [] : events} change={change} go={go} busy={busy} onDisburse={connected ? id => { void updateLoan(`/loans/${id}/disburse`, 'POST', undefined, 'Simulated disbursement saved.').catch(() => {}) } : undefined}/> : <Notice>Disbursement is available to lenders with a saved loan application.</Notice>)}
-      {current === 'ledger' && <Ledger events={events} setEvents={setEvents} readOnly={false}/>}
+      {current === 'review' && (app ? <Review key={app.id} app={app} go={go} busy={busy} canDecide={role === 'Lender'} onAssess={connected ? id => { void updateLoan(`/loans/${id}/assess`, 'POST', undefined, 'AI risk assessment updated.').catch(() => {}) } : undefined} decide={(status, reason) => { if (connected) void updateLoan(`/loans/${app.id}/decision`, 'PATCH', { status, reason }, 'Decision saved.').catch(() => {}); else change({ ...app, status, reason, approved: status === 'Approved' ? app.amount : 0 }, status === 'Approved' ? 'Lender approval' : 'Lender rejection') }}/> : <Notice>No application to review yet.</Notice>)}
+      {current === 'contract' && (app && (!connected || role === 'Lender') ? <Contract app={app} apps={apps} select={setAppId} events={connected ? [] : events} change={change} go={go} busy={busy} token={token} onRegister={connected ? id => updateLoan(`/loans/${id}/blockchain/register`, 'POST', undefined, 'Loan registered on FinTrustLoan contract.') : undefined} onDisburse={connected ? id => updateLoan(`/loans/${id}/disburse`, 'POST', undefined, 'Simulated disbursement executed on smart contract.') : undefined}/> : <Notice>Disbursement is available to lenders with a saved loan application.</Notice>)}
+      {current === 'ledger' && <Ledger events={events} setEvents={setEvents} readOnly={role === 'Auditor'} role={role} token={token} onAuditUpdated={s => setAuditStatus(s)}/>}
       {current === 'documents' && <Documents docs={docs} setDocs={setDocs}/>}
       {['loans', 'repayments'].includes(current) && <Tracking apps={myApps} repayments={current === 'repayments'} go={go} pay={connected ? (id, amount, requestId) => updateLoan(`/loans/${id}/repayments`, 'POST', { amount, requestId }, 'Simulated payment saved. Your balance and reminder have been updated.') : undefined}/>}
       {current === 'support' && <Support token={token ?? ''} admin={role === 'Admin'}/>}
-      {current === 'users' && <><Intro title="Demo User Management" desc="Manage synthetic workspace access for known demo users. No real accounts are provisioned."/><Card className="overflow-hidden"><Table columns={['Name', 'Email', 'Role', 'Status', 'Action']} rows={users.map(u => [u.name, u.email, u.role, <Badge tone={u.enabled ? 'green' : 'slate'}>{u.enabled ? 'Enabled' : 'Disabled'}</Badge>, <button className="min-h-11 font-semibold text-brand" onClick={() => setUsers(list => list.map(item => item === u ? { ...item, enabled: !item.enabled } : item))}>{u.enabled ? 'Disable demo user' : 'Enable demo user'}</button>])}/></Card></>}
+      {current === 'users' && <AdminUsers users={users} setUsers={setUsers} token={token} onApiError={applyApiError}/>}
+      {current === 'products' && <AdminProducts products={products} setProducts={setProducts} token={token} onApiError={applyApiError}/>}
       {current === 'profile' && <><Intro title="My Profile" desc="Review your synthetic identity and update sample financial details."/><Card className="p-6"><Heading title={profile.name} desc={profile.email} aside={<Badge tone={tone(identity)}>{identity}</Badge>}/><div className="mt-5 grid gap-4 sm:grid-cols-3">{([['income', 'Monthly income (₹)'], ['expense', 'Monthly expenses (₹)'], ['debt', 'Existing monthly debt (₹)']] as const).map(([key, text]) => <Field key={key} label={text}><input type="number" min={key === 'income' ? 1 : 0} className={fieldClass} value={form[key]} onChange={e => setForm({ ...form, [key]: Math.max(0, Number(e.target.value)) })}/></Field>)}</div><p className="mt-3 text-muted">Updates are kept in the current application draft.</p><div className="mt-4 flex flex-wrap gap-3"><Button onClick={() => go('identity')}>Open Identity Verification</Button><Button kind="secondary" onClick={() => go('apply')}>Open Application Draft</Button></div></Card></>}
-      {current === 'settings' && <><Intro title="Settings" desc="Manage your active demo workspace."/><Card className="p-6"><Heading title="Demo Session" desc="Changes are kept in memory and reset on refresh. This is not a secure login or a live financial service."/><div className="mt-4"><Button onClick={() => setSwitcher(true)}>Switch Workspace</Button></div></Card></>}
+      {current === 'settings' && <><Intro title="Settings" desc="Manage your active workspace session."/><Card className="p-6"><Heading title="Session Controls" desc={connected ? 'Authenticated via server-issued JWT and HttpOnly session cookie.' : 'Changes are kept in memory and reset on refresh.'}/><div className="mt-4 flex flex-wrap gap-3"><Button onClick={() => setSwitcher(true)}>Account Menu</Button><Button kind="secondary" onClick={signOut}>Logout</Button></div></Card></>}
       <footer className="mt-7 flex flex-wrap justify-between gap-2 border-t border-line pt-4 text-muted"><span>SmartLend AI · Demonstration workspace</span><button className="min-h-11 font-semibold text-brand" onClick={() => go('home')}>Platform home <span aria-hidden="true">↗</span></button></footer>
     </main>
     {switcher && <Modal title={connected ? 'Account' : 'Switch demo workspace'} close={() => setSwitcher(false)}>{connected ? <div className="grid gap-3">
@@ -512,6 +1163,6 @@ export default function App() {
         try { const { user } = await walletAuth('link', token); setSession({ ...session, user }); setSwitcher(false); setToast('MetaMask wallet linked.') } catch (e) { setSwitcher(false); applyApiError(e) } finally { setBusy(false) }
       }}>{session.user.walletAddress ? 'MetaMask Linked' : 'Link MetaMask Wallet'}</Button>}
       <Button onClick={() => session ? signOut() : (setSwitcher(false), go('login'))}>{session ? 'Sign Out' : 'Sign In'}</Button>
-    </div> : <><p className="mb-4 text-muted">Preview another role using synthetic data. This does not authenticate an account.</p><div className="grid gap-2">{(['Borrower', 'Lender', 'Admin'] as Role[]).map(r => <Button key={r} kind={r === role ? 'primary' : 'secondary'} onClick={() => { const u = users.find(x => x.role === r && x.enabled); if (!u) { setToast(`No enabled ${r.toLowerCase()} demo user is available.`); setSwitcher(false); return }; setSwitcher(false); enter(r) }}>{r}</Button>)}</div></>}<div className="mt-4 flex flex-wrap gap-2">{!connected && <Button kind="secondary" onClick={() => { setSwitcher(false); go('login') }}>Demo Login</Button>}<Button kind="secondary" onClick={() => { setSwitcher(false); go('home') }}>Platform Home</Button></div></Modal>}
+    </div> : <><p className="mb-4 text-muted">Preview another role using synthetic data. This does not authenticate an account.</p><div className="grid gap-2">{(['Borrower', 'Lender', 'Admin', 'Auditor'] as Role[]).map(r => <Button key={r} kind={r === role ? 'primary' : 'secondary'} onClick={() => { const u = users.find(x => x.role === r && x.enabled); if (!u) { setToast(`No enabled ${r.toLowerCase()} demo user is available.`); setSwitcher(false); return }; setSwitcher(false); enter(r) }}>{r}</Button>)}</div></>}<div className="mt-4 flex flex-wrap gap-2">{!connected && <Button kind="secondary" onClick={() => { setSwitcher(false); go('login') }}>Demo Login</Button>}<Button kind="secondary" onClick={() => { setSwitcher(false); go('home') }}>Platform Home</Button></div></Modal>}
   </div>
 }

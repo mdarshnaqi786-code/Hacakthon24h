@@ -1,6 +1,7 @@
 import type { ErrorRequestHandler, Request, RequestHandler } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { ZodError } from 'zod'
+import { expandAllowedOrigins } from '../config/env.js'
 import type { Role } from '../models/index.js'
 import type { Account, createAuth } from '../services/auth.js'
 import { ApiError, forbidden, unauthorized } from '../utils/errors.js'
@@ -12,11 +13,33 @@ export function account(req: Request) {
   if (!req.account) throw unauthorized()
   return req.account
 }
-export const authenticate = (auth: ReturnType<typeof createAuth>): RequestHandler => async (req, _res, next) => {
-  const match = /^Bearer ([A-Za-z0-9_.-]+)$/i.exec(req.get('authorization') ?? '')
-  if (!match) throw unauthorized()
-  req.account = await auth.authenticate(match[1])
-  next()
+function readCookie(header: string | undefined, name: string) {
+  if (!header) return undefined
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx > 0 && part.slice(0, idx).trim() === name) return decodeURIComponent(part.slice(idx + 1).trim())
+  }
+  return undefined
+}
+export const authenticate = (auth: ReturnType<typeof createAuth>, webOrigin?: string): RequestHandler => {
+  const allowedOrigins = webOrigin ? expandAllowedOrigins(webOrigin) : []
+  return async (req, _res, next) => {
+    const match = /^Bearer ([A-Za-z0-9_.-]+)$/i.exec(req.get('authorization') ?? '')
+    if (match) {
+      req.account = await auth.authenticate(match[1])
+      next()
+      return
+    }
+    const cookieToken = readCookie(req.headers.cookie, 'fintrust_session')
+    if (!cookieToken || !/^[A-Za-z0-9_.-]+$/.test(cookieToken)) throw unauthorized()
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const origin = req.get('origin')
+      const hasCustomHeader = req.get('x-requested-with') === 'XMLHttpRequest'
+      if (!hasCustomHeader && (!origin || !allowedOrigins.includes(origin))) throw unauthorized()
+    }
+    req.account = await auth.authenticate(cookieToken)
+    next()
+  }
 }
 export const allow = (...roles: Role[]): RequestHandler => (req, _res, next) => {
   if (!roles.includes(account(req).role as Role)) throw forbidden()

@@ -1,8 +1,9 @@
+import type { Request, Response } from 'express'
 import bcrypt from 'bcrypt'
 import jwt from 'jsonwebtoken'
 import { randomBytes } from 'node:crypto'
 import { verifyMessage } from 'ethers'
-import { User, WalletChallenge } from '../models/index.js'
+import { User, WalletChallenge, type Role } from '../models/index.js'
 import type { Config } from '../config/env.js'
 import { ApiError, unauthorized } from '../utils/errors.js'
 import { objectId } from '../validators/index.js'
@@ -16,10 +17,16 @@ export function createAuth(config: Config) {
   const dummyHash = bcrypt.hash(randomBytes(24).toString('hex'), rounds)
   const sign = (user: Account) => jwt.sign({}, config.JWT_SECRET, { algorithm: 'HS256', subject: user.id, issuer, audience, expiresIn: 15 * 60 })
   return {
-    async passwordLogin(email: string, password: string) {
+    async passwordLogin(email: string, password: string, selectedRole: Role) {
       const user = await User.findOne({ email }).select('+passwordHash')
       const match = await bcrypt.compare(password, user?.passwordHash ?? await dummyHash)
-      if (!match || !user || user.status !== 'Active') throw unauthorized()
+      if (!match || !user || user.status !== 'Active' || user.role !== selectedRole) {
+        throw new ApiError(
+          401,
+          'INVALID_CREDENTIALS',
+          'Invalid email, password, or selected role. Please verify your credentials and try again.',
+        )
+      }
       return this.session(user)
     },
     session(user: Account) { return { accessToken: sign(user), tokenType: 'Bearer', expiresIn: 900, user: publicUser(user) } },
@@ -66,7 +73,38 @@ export function createAuth(config: Config) {
     },
   }
 }
+export const SESSION_COOKIE = 'fintrust_session'
+
+function cookieOptions(req: Request, maxAge?: number) {
+  const isHttps = req.secure || req.get('x-forwarded-proto') === 'https'
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
+    ...(isHttps ? { partitioned: true } : {}),
+    path: '/api/v1',
+    ...(maxAge !== undefined ? { maxAge } : {}),
+  }
+}
+
+export function setSessionCookie(res: Response, req: Request, token: string) {
+  res.cookie(SESSION_COOKIE, token, cookieOptions(req, 15 * 60_000))
+}
+
+export function clearSessionCookie(res: Response, req: Request) {
+  res.clearCookie(SESSION_COOKIE, cookieOptions(req))
+}
+
 export const hashPassword = (password: string) => bcrypt.hash(password, rounds)
 export function publicUser(user: Account) {
-  return { id: user.id, name: user.name, email: user.email, role: user.role, status: user.status, walletAddress: user.walletAddress ?? null, createdAt: user.createdAt }
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    phone: user.phone ?? null,
+    role: user.role,
+    status: user.status,
+    walletAddress: user.walletAddress ?? null,
+    createdAt: user.createdAt,
+  }
 }

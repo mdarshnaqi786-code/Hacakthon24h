@@ -43,7 +43,22 @@ export type RiskAssessment = {
   error?: string | null
   assessedAt?: string | null
 }
-export type Application = Form & { id: string; date: string; status: Status; risk?: Risk; riskAssessment?: RiskAssessment; verified: boolean; docs: string[]; reason?: string; approved: number; disbursed: number; outstanding: number; repayments: { amount: number; date: string }[]; recommendation?: ReturnType<typeof affordability>; schedule?: { paidThisMonth: number; remainingThisMonth: number; nextDueDate: string | null; nextDueAmount: number; overdue: boolean } | null }
+export type OnChainStatus = 'NotRegistered' | 'Registered' | 'Approved' | 'Rejected' | 'Disbursed' | 'Repaid'
+export type BlockchainTx = { action: string; transactionHash: string; blockNumber: number; amount: number; actor?: string | null; timestamp: string }
+export type LoanBlockchainInfo = {
+  contractAddress?: string | null
+  transactionHash?: string | null
+  chainId?: number | null
+  blockNumber?: number | null
+  networkName?: string | null
+  borrowerAddress?: string | null
+  onChainStatus: OnChainStatus
+  amountRepaid: number
+  syncStatus: 'NotSynced' | 'Synced' | 'Failed'
+  syncError?: string | null
+  transactions: BlockchainTx[]
+}
+export type Application = Form & { id: string; date: string; status: Status; risk?: Risk; riskAssessment?: RiskAssessment; blockchain?: LoanBlockchainInfo; verified: boolean; docs: string[]; reason?: string; approved: number; disbursed: number; outstanding: number; repayments: { amount: number; date: string; transactionHash?: string | null; blockNumber?: number | null }[]; recommendation?: ReturnType<typeof affordability>; schedule?: { paidThisMonth: number; remainingThisMonth: number; nextDueDate: string | null; nextDueAmount: number; overdue: boolean } | null }
 export const initialApps: Application[] = [
   { ...sample, id: 'SL-1042', date: dateAt(), risk: 'Medium', status: 'Pending', verified: true, docs: ['Demo income proof.pdf'], approved: 0, disbursed: 0, outstanding: 0, repayments: [] },
   { ...sample, id: 'SL-1038', date: dateAt(-14), risk: 'Low', name: 'Aarav Sharma', amount: 45000, status: 'Approved', verified: true, docs: [], approved: 45000, disbursed: 45000, outstanding: 35000, repayments: [{ amount: 10000, date: dateAt(-2) }] },

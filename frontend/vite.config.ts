@@ -41,6 +41,20 @@ react(),
       port: parseInt(process.env.PORT || '3000'),
       strictPort: true,
       allowedHosts: true,
+      proxy: {
+        '/api': {
+          target: process.env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:4000',
+          changeOrigin: true,
+        },
+        '/healthz': {
+          target: process.env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:4000',
+          changeOrigin: true,
+        },
+        '/readyz': {
+          target: process.env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:4000',
+          changeOrigin: true,
+        },
+      },
       // Tool files are separate from application source and must not trigger preview updates.
       watch: {
         ignored: ['**/.figma/**'],

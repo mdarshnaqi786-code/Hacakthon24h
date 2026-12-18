@@ -52,7 +52,7 @@ Base path: `/api/v1`. JSON input uses `Content-Type: application/json`. Protecte
 | Method and path | Access | Input / result |
 | --- | --- | --- |
 | `POST /auth/register` | Public | `{name,email,password}`; returns a Borrower session (201). Password: 12+ characters, at most 72 UTF-8 bytes. |
-| `POST /auth/login` | Public | `{email,password}`; returns a session. |
+| `POST /auth/login` | Public | `{email,password,role}`; verifies password and exact database role match, returns a session + `HttpOnly` cookie. |
 | `GET /me` | Authenticated | `{user}`; never returns a password hash. |
 | `POST /auth/wallet/link/challenge` | Authenticated | `{address}`; returns `{nonce,message,expiresAt}`. |
 | `POST /auth/wallet/link/verify` | Authenticated | `{nonce,signature}`; returns `{user}` with linked wallet. |
