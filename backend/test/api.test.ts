@@ -75,6 +75,9 @@ test('Phase 1: persisted accounts, role and ownership checks, and atomic decisio
   assert.equal((await call(`/loans/${id}`, { token: other })).status, 404)
   assert.equal((await call(`/loans/${id}`, { token: admin })).status, 200)
   assert.equal((await call(`/loans/${id}`, { token: auditor })).data.loan.income, undefined)
+  assert.equal((await call('/loans?status=Pending', { token: lender })).data.loans.length, 0)
+  const lenderUser = await User.findOne({ role: 'Lender' }).orFail()
+  assert.equal((await call(`/loans/${id}/assign`, { method: 'PATCH', token: admin, body: { lenderId: lenderUser.id } })).status, 200)
   assert.equal((await call('/loans?status=Pending', { token: lender })).data.loans[0].id, id)
   const decision = (token: string, status = 'Approved', reason = 'Demo budget reviewed') => call(`/loans/${id}/decision`, { method: 'PATCH', token, body: { status, reason } })
   assert.equal((await decision(token)).status, 403)
@@ -123,6 +126,8 @@ test('simulated repayments deduct once, reject overpayments, and support tickets
   const [borrower, other, lender, admin] = await Promise.all([tokenFor('Borrower', 'repaying'), tokenFor('Borrower', 'other-payer'), tokenFor('Lender', 'disbursing'), tokenFor('Admin', 'support-admin')])
   const { data: { loan } } = await call('/loans', { method: 'POST', token: borrower, body: financials })
   assert.equal(loan.recommendation.suggested, 70000)
+  const repayLender = await User.findOne({ email: 'disbursing@sample.test' }).orFail()
+  assert.equal((await call(`/loans/${loan.id}/assign`, { method: 'PATCH', token: admin, body: { lenderId: repayLender.id } })).status, 200)
   const disburse = (token: string) => call(`/loans/${loan.id}/disburse`, { method: 'POST', token })
   assert.equal((await disburse(lender)).status, 409)
   await call(`/loans/${loan.id}/decision`, { method: 'PATCH', token: lender, body: { status: 'Approved', reason: 'Demo approval' } })
@@ -163,13 +168,28 @@ test('authentication requests are rate-limited and return safe error envelopes',
 test('AI service integration persists predictions on loan submit and supports retry after failure', async () => {
   const { createServer } = await import('node:http')
   let shouldFail = true
-  const aiServer = createServer((req, res) => {
+  let lastAiPayload: Record<string, unknown> | null = null
+  const aiServer = createServer(async (req, res) => {
     if (req.url === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ status: 'ok', model_loaded: true, model_name: 'Random Forest' }))
+      res.end(JSON.stringify({ status: 'ok', model_loaded: true, model_name: 'Random Forest', class_order: ['Low', 'Medium', 'High'] }))
+      return
+    }
+    if (req.url === '/metrics') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        model_name: 'Random Forest',
+        model_version: 'smartlend-multiclass-v1',
+        dataset_version: 'smartlend-synthetic-inr-v1-10000',
+        class_order: ['Low', 'Medium', 'High'],
+        metrics: { macro_f1: 0.81, weighted_f1: 0.83, confusion_matrix: [[240, 35, 13], [42, 540, 67], [15, 68, 980]] },
+      }))
       return
     }
     if (req.url === '/predict' && req.method === 'POST') {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk as Buffer)
+      lastAiPayload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
       if (shouldFail) {
         res.writeHead(503, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ detail: 'Model warming up' }))
@@ -177,16 +197,31 @@ test('AI service integration persists predictions on loan submit and supports re
       }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({
+        risk: 'Medium',
+        predicted_class: 1,
+        class_order: ['Low', 'Medium', 'High'],
+        class_probabilities: { Low: 0.145, Medium: 0.61, High: 0.245 },
+        confidence: 0.61,
+        high_risk_probability: 0.245,
         probability: 0.245,
         probability_percent: 24.5,
-        risk: 'Medium',
-        prediction: 0,
+        prediction: 1,
         model: 'Random Forest',
+        model_version: 'smartlend-multiclass-v1',
+        dataset_version: 'smartlend-synthetic-inr-v1-10000',
+        derived_metrics: {
+          estimated_new_emi_inr: 8885,
+          debt_to_income_ratio: 0.3151,
+          expense_to_income_ratio: 0.5192,
+          loan_to_annual_income_ratio: 0.1603,
+          savings_to_loan_ratio: 1.5,
+          benchmark_apr_percent: 12,
+        },
         explanations: [
-          { feature: 'DebtRatio', label: 'Debt ratio', value: 0.6635, effect_pp: 3.1, importance: 0.24, direction: 'increases_risk' },
-          { feature: 'MonthlyIncome', label: 'Monthly income', value: 52000, effect_pp: -1.8, importance: 0.19, direction: 'decreases_risk' },
+          { feature: 'debt_to_income_ratio', label: 'Debt-to-income ratio', value: 0.3151, effect_pp: 3.1, importance: 0.24, direction: 'increases_risk' },
+          { feature: 'repayment_history', label: 'Repayment history', value: 'Fair', effect_pp: 2.2, importance: 0.19, direction: 'increases_risk' },
         ],
-        note: 'Model-derived statistical risk estimate.',
+        note: 'Prototype model trained exclusively on synthetic INR loan data.',
       }))
       return
     }
@@ -212,18 +247,44 @@ test('AI service integration persists predictions on loan submit and supports re
   try {
     const borrowerUser = await User.create({ name: 'AI Borrower', email: 'ai-borrower@sample.test', passwordHash: await bcrypt.hash(password, 4), role: 'Borrower' })
     const lenderUser = await User.create({ name: 'AI Lender', email: 'ai-lender@sample.test', passwordHash: await bcrypt.hash(password, 4), role: 'Lender' })
+    const adminUser = await User.create({ name: 'AI Admin', email: 'ai-admin@sample.test', passwordHash: await bcrypt.hash(password, 4), role: 'Admin' })
     const borrowerToken = jwt.sign({}, secret, { subject: borrowerUser.id, issuer: 'smartlend-api', audience: 'smartlend-web', expiresIn: '15m' })
     const lenderToken = jwt.sign({}, secret, { subject: lenderUser.id, issuer: 'smartlend-api', audience: 'smartlend-web', expiresIn: '15m' })
+    const adminToken = jwt.sign({}, secret, { subject: adminUser.id, issuer: 'smartlend-api', audience: 'smartlend-web', expiresIn: '15m' })
+
+    // Client-submitted derived ratios must be rejected by strict schema validation
+    const tamperedRes = await fetch(`${apiBase}/loans`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${borrowerToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...financials, debtToIncomeRatio: 0.01 }),
+    })
+    assert.equal(tamperedRes.status, 400)
 
     const createdRes = await fetch(`${apiBase}/loans`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${borrowerToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(financials),
+      body: JSON.stringify({
+        ...financials,
+        existingLoanCount: 1,
+        latePaymentsLast12Months: 1,
+        previousDefault: 'No',
+        employmentDurationMonths: 36,
+        savingsBalance: 150000,
+      }),
     })
     assert.equal(createdRes.status, 201)
     const created = await createdRes.json()
     assert.equal(created.loan.riskAssessment.status, 'Failed')
     assert.equal(created.loan.risk, undefined)
+    assert.equal(created.loan.derivedMetrics.estimatedNewEmiInr, 8885)
+    assert.equal(created.loan.derivedMetrics.benchmarkAprPercent, 12)
+
+    const assignAiRes = await fetch(`${apiBase}/loans/${created.loan.id}/assign`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lenderId: lenderUser.id }),
+    })
+    assert.equal(assignAiRes.status, 200)
 
     shouldFail = false
     const retryRes = await fetch(`${apiBase}/loans/${created.loan.id}/assess`, {
@@ -234,12 +295,24 @@ test('AI service integration persists predictions on loan submit and supports re
     const retried = await retryRes.json()
     assert.equal(retried.loan.riskAssessment.status, 'Completed')
     assert.equal(retried.loan.risk, 'Medium')
-    assert.equal(retried.loan.riskAssessment.probabilityPercent, 24.5)
+    assert.deepEqual(retried.loan.riskAssessment.classOrder, ['Low', 'Medium', 'High'])
+    assert.equal(retried.loan.riskAssessment.classProbabilities.Medium, 0.61)
+    assert.equal(retried.loan.riskAssessment.confidence, 0.61)
+    assert.equal(retried.loan.riskAssessment.modelVersion, 'smartlend-multiclass-v1')
+    assert.equal(retried.loan.riskAssessment.datasetVersion, 'smartlend-synthetic-inr-v1-10000')
     assert.equal(retried.loan.riskAssessment.explanations.length, 2)
+    assert(lastAiPayload && !('debt_to_income_ratio' in lastAiPayload) && !('annual_interest_rate_percent' in lastAiPayload))
 
     const healthRes = await fetch(`${apiBase}/ai/health`, { headers: { Authorization: `Bearer ${lenderToken}` } })
     assert.equal(healthRes.status, 200)
     assert.equal((await healthRes.json()).model_loaded, true)
+
+    const metricsRes = await fetch(`${apiBase}/ai/metrics`, { headers: { Authorization: `Bearer ${lenderToken}` } })
+    assert.equal(metricsRes.status, 200)
+    const metricsBody = await metricsRes.json()
+    assert.equal(metricsBody.modelAvailable, true)
+    assert.equal(metricsBody.datasetStats.totalRows, 10000)
+    assert.deepEqual(metricsBody.datasetStats.classOrder, ['Low', 'Medium', 'High'])
   } finally {
     await new Promise<void>((resolve, reject) => aiApp.close(err => err ? reject(err) : resolve()))
     await new Promise<void>((resolve, reject) => aiServer.close(err => err ? reject(err) : resolve()))
@@ -444,7 +517,11 @@ test('registration validation, cookie session restore/logout, CSRF checks, and 4
     assert.equal((await req('/loans', { method: 'POST', token: adminToken, body: financials })).status, 403)
     assert.equal((await req('/loans', { method: 'POST', token: auditorToken, body: financials })).status, 403)
 
-    // Decision blocked for Borrower, Admin, Auditor; allowed for Lender
+    // Admin assigns the loan to RBAC Lender before Lender can decide/disburse
+    const rbacLenderId = createLender.data.user.id as string
+    assert.equal((await req(`/loans/${loanId}/assign`, { method: 'PATCH', token: adminToken, body: { lenderId: rbacLenderId } })).status, 200)
+
+    // Decision blocked for Borrower, Admin, Auditor; allowed for assigned Lender
     for (const tok of [borrowerToken, adminToken, auditorToken]) {
       assert.equal(
         (await req(`/loans/${loanId}/decision`, { method: 'PATCH', token: tok, body: { status: 'Approved', reason: 'Not allowed' } })).status,
@@ -1055,6 +1132,7 @@ test('persistent SHA-256 hash-linked audit ledger: creation, concurrency, RBAC, 
     assert.equal(loan2Res.status, 201)
     const loan2Id = loan2Res.data.loan.id as string
 
+    assert.equal((await apiCall(`/loans/${loan1Id}/assign`, { method: 'PATCH', token: admin.token, body: { lenderId: lender.id } })).status, 200)
     assert.equal((await apiCall(`/loans/${loan1Id}/decision`, { method: 'PATCH', token: lender.token, body: { status: 'Approved', reason: 'Audit test approval' } })).status, 200)
     assert.equal((await apiCall(`/loans/${loan1Id}/disburse`, { method: 'POST', token: lender.token })).status, 200)
     assert.equal((await apiCall(`/loans/${loan1Id}/repayments`, { method: 'POST', token: b1Token, body: { amount: 5000, requestId: crypto.randomUUID() } })).status, 200)

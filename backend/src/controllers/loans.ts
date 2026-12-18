@@ -2,13 +2,19 @@ import type { Request, Response } from 'express'
 import { z } from 'zod'
 import type { Config } from '../config/env.js'
 import { account } from '../middleware/security.js'
-import { Loan, User, type Role } from '../models/index.js'
+import { Document, Loan, User, type Role } from '../models/index.js'
 import { createAiClient } from '../services/aiClient.js'
 import { recordAuditEvent } from '../services/auditLedger.js'
 import { createBlockchainService, deriveBorrowerAddress } from '../services/blockchain.js'
-import { recommendLoan, repaymentSummary } from '../services/repayments.js'
-import { ApiError, notFound } from '../utils/errors.js'
-import { applicationInput, decisionInput, listInput, objectId } from '../validators/index.js'
+import {
+  computeFinancialRatios,
+  DEFAULT_BENCHMARK_APR_PERCENT,
+  recommendLoan,
+  repaymentSummary,
+  RISK_CLASSES,
+} from '../services/repayments.js'
+import { ApiError, forbidden, notFound } from '../utils/errors.js'
+import { applicationInput, decisionInput, listInput, loanAssignInput, objectId } from '../validators/index.js'
 
 function blockchainView(loan: InstanceType<typeof Loan>, summary = false) {
   const bc = loan.blockchain
@@ -54,6 +60,8 @@ function view(loan: InstanceType<typeof Loan>, summary = false) {
       transactionHash: p.transactionHash ?? null,
       blockNumber: p.blockNumber ?? null,
     })),
+    documentIds: loan.documentIds ?? [],
+    assignedLenderId: loan.assignedLenderId ? String(loan.assignedLenderId) : null,
     blockchain: blockchainView(loan, summary),
     ...(risk ? { risk } : {}),
   }
@@ -66,10 +74,14 @@ function view(loan: InstanceType<typeof Loan>, summary = false) {
               status: assessment.status,
               risk: assessment.risk ?? null,
               model: assessment.model ?? null,
+              modelVersion: assessment.modelVersion ?? null,
+              datasetVersion: assessment.datasetVersion ?? null,
+              classOrder: assessment.classOrder ?? RISK_CLASSES,
+              classProbabilities: assessment.classProbabilities ?? null,
               assessedAt: assessment.assessedAt ?? null,
               explanations: [],
             }
-          : { status: 'Pending', explanations: [] },
+          : { status: 'Pending', classOrder: RISK_CLASSES, explanations: [] },
       }
     : {
         ...base,
@@ -80,29 +92,65 @@ function view(loan: InstanceType<typeof Loan>, summary = false) {
         income: loan.income,
         expense: loan.expense,
         debt: loan.debt,
+        existingLoanCount: loan.existingLoanCount ?? 0,
+        latePaymentsLast12Months: loan.latePaymentsLast12Months ?? 0,
+        previousDefault: loan.previousDefault ?? 'No',
+        employmentDurationMonths: loan.employmentDurationMonths ?? 0,
+        savingsBalance: loan.savingsBalance ?? 0,
+        benchmarkAprPercent: loan.benchmarkAprPercent ?? DEFAULT_BENCHMARK_APR_PERCENT,
+        derivedMetrics: loan.derivedMetrics ?? computeFinancialRatios({
+          income: loan.income,
+          expense: loan.expense,
+          debt: loan.debt,
+          savingsBalance: loan.savingsBalance ?? 0,
+          amount: loan.amount,
+          tenure: loan.tenure,
+          benchmarkAprPercent: loan.benchmarkAprPercent ?? DEFAULT_BENCHMARK_APR_PERCENT,
+        }),
         history: loan.history,
         stability: loan.stability,
         purpose: loan.purpose,
         reason: loan.reason ?? null,
-        recommendation: recommendLoan(loan),
+        recommendation: recommendLoan({
+          income: loan.income,
+          expense: loan.expense,
+          debt: loan.debt,
+          amount: loan.amount,
+          tenure: loan.tenure,
+          benchmarkAprPercent: loan.benchmarkAprPercent ?? DEFAULT_BENCHMARK_APR_PERCENT,
+        }),
         riskAssessment: assessment
           ? {
               status: assessment.status,
               risk: assessment.risk ?? null,
+              predictedClass: assessment.predictedClass ?? null,
+              classOrder: assessment.classOrder ?? RISK_CLASSES,
+              classProbabilities: assessment.classProbabilities ?? null,
+              confidence: assessment.confidence ?? null,
+              highRiskProbability: assessment.highRiskProbability ?? null,
               probability: assessment.probability ?? null,
               probabilityPercent: assessment.probabilityPercent ?? null,
               prediction: assessment.prediction ?? null,
               model: assessment.model ?? null,
+              modelVersion: assessment.modelVersion ?? null,
+              datasetVersion: assessment.datasetVersion ?? null,
+              derivedMetrics: assessment.derivedMetrics ?? null,
               explanations: assessment.explanations ?? [],
               note: assessment.note ?? null,
               error: assessment.error ?? null,
               assessedAt: assessment.assessedAt ?? null,
             }
-          : { status: 'Pending', explanations: [] },
+          : { status: 'Pending', classOrder: RISK_CLASSES, explanations: [] },
         schedule: loan.disbursedAt
           ? repaymentSummary(loan.disbursedAt, loan.approved, loan.tenure, loan.outstanding, loan.repayments)
           : null,
       }
+}
+
+function loanAccessFilter(id: string, user: ReturnType<typeof account>) {
+  if (user.role === 'Borrower') return { _id: id, borrower: user._id }
+  if (user.role === 'Lender') return { _id: id, assignedLenderId: user._id }
+  return { _id: id }
 }
 
 export function createLoanController(config: Config) {
@@ -111,15 +159,58 @@ export function createLoanController(config: Config) {
 
   async function submitLoan(req: Request, res: Response) {
     const user = account(req)
-    const input = applicationInput.parse(req.body)
-    const riskAssessment = await ai.assessLoan(input)
+    const { documentIds = [], ...input } = applicationInput.parse(req.body)
+    const uniqueDocumentIds = [...new Set(documentIds)]
+
+    let matchedDocs: Array<{ _id: unknown; documentId: string; ipfsCid: string; originalFileHash: string }> = []
+    if (uniqueDocumentIds.length > 0) {
+      matchedDocs = await Document.find({
+        documentId: { $in: uniqueDocumentIds },
+        borrowerId: user._id,
+        archived: false,
+        loanId: null,
+      }).select('_id documentId ipfsCid originalFileHash').lean()
+
+      if (matchedDocs.length !== uniqueDocumentIds.length) {
+        throw new ApiError(
+          400,
+          'INVALID_DOCUMENTS',
+          'One or more attached document references are invalid, archived, unauthorized, or already linked to another loan.',
+        )
+      }
+    }
+
+    const derivedMetrics = computeFinancialRatios({
+      income: input.income,
+      expense: input.expense,
+      debt: input.debt,
+      savingsBalance: input.savingsBalance,
+      amount: input.amount,
+      tenure: input.tenure,
+      benchmarkAprPercent: DEFAULT_BENCHMARK_APR_PERCENT,
+    })
+
+    const riskAssessment = await ai.assessLoan({
+      ...input,
+      benchmarkAprPercent: DEFAULT_BENCHMARK_APR_PERCENT,
+    })
     let loan = await Loan.create({
       ...input,
+      benchmarkAprPercent: DEFAULT_BENCHMARK_APR_PERCENT,
+      derivedMetrics,
+      documentIds: uniqueDocumentIds,
       borrower: user._id,
       name: user.name,
       email: user.email,
       riskAssessment,
     })
+
+    if (matchedDocs.length > 0) {
+      await Document.updateMany(
+        { _id: { $in: matchedDocs.map(d => d._id) } },
+        { $set: { loanId: loan._id } },
+      )
+    }
 
     await recordAuditEvent({
       actorId: user.id,
@@ -147,8 +238,11 @@ export function createLoanController(config: Config) {
         details: {
           status: riskAssessment.status,
           risk: riskAssessment.risk ?? null,
+          classProbabilities: riskAssessment.classProbabilities ?? null,
           probabilityPercent: riskAssessment.probabilityPercent ?? null,
           model: riskAssessment.model ?? null,
+          modelVersion: riskAssessment.modelVersion ?? null,
+          datasetVersion: riskAssessment.datasetVersion ?? null,
           error: riskAssessment.error ?? null,
         },
       })
@@ -194,6 +288,26 @@ export function createLoanController(config: Config) {
             amount: loan.amount,
           },
         })
+
+        // Optional on-chain document CID/hash anchoring (non-blocking)
+        for (const docItem of matchedDocs) {
+          try {
+            const refTx = await blockchain.recordDocumentReference(
+              loan.id,
+              docItem.documentId,
+              docItem.ipfsCid,
+              docItem.originalFileHash,
+            )
+            if (refTx) {
+              await Document.updateOne(
+                { _id: docItem._id },
+                { $set: { blockchainTransactionHash: refTx.transactionHash } },
+              )
+            }
+          } catch {
+            // Document storage and loan submission remain intact if optional on-chain reference fails.
+          }
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Smart contract registration failed.'
         loan = await Loan.findByIdAndUpdate(
@@ -230,23 +344,42 @@ export function createLoanController(config: Config) {
   async function assessLoan(req: Request, res: Response) {
     const user = account(req)
     const id = objectId.parse(req.params.id)
-    const loan = await Loan.findOne({ _id: id, ...(user.role === 'Borrower' ? { borrower: user._id } : {}) })
-    if (!loan) throw notFound()
+    const loan = await Loan.findOne(loanAccessFilter(id, user))
+    if (!loan) {
+      if (user.role === 'Lender' && (await Loan.exists({ _id: id }))) throw forbidden()
+      throw notFound()
+    }
+
+    const benchmarkAprPercent = loan.benchmarkAprPercent ?? DEFAULT_BENCHMARK_APR_PERCENT
+    const derivedMetrics = computeFinancialRatios({
+      income: loan.income,
+      expense: loan.expense,
+      debt: loan.debt,
+      savingsBalance: loan.savingsBalance ?? 0,
+      amount: loan.amount,
+      tenure: loan.tenure,
+      benchmarkAprPercent,
+    })
 
     const riskAssessment = await ai.assessLoan({
       income: loan.income,
       expense: loan.expense,
       debt: loan.debt,
+      existingLoanCount: loan.existingLoanCount ?? 0,
       history: loan.history,
+      latePaymentsLast12Months: loan.latePaymentsLast12Months ?? 0,
+      previousDefault: (loan.previousDefault as 'No' | 'Yes') ?? 'No',
       stability: loan.stability,
+      employmentDurationMonths: loan.employmentDurationMonths ?? 0,
+      savingsBalance: loan.savingsBalance ?? 0,
       amount: loan.amount,
       tenure: loan.tenure,
-      purpose: loan.purpose,
+      benchmarkAprPercent,
     })
 
     const updated = await Loan.findByIdAndUpdate(
       loan._id,
-      { $set: { riskAssessment } },
+      { $set: { riskAssessment, derivedMetrics } },
       { returnDocument: 'after' },
     )
     if (!updated) throw notFound()
@@ -261,8 +394,11 @@ export function createLoanController(config: Config) {
       details: {
         status: riskAssessment.status,
         risk: riskAssessment.risk ?? null,
+        classProbabilities: riskAssessment.classProbabilities ?? null,
         probabilityPercent: riskAssessment.probabilityPercent ?? null,
         model: riskAssessment.model ?? null,
+        modelVersion: riskAssessment.modelVersion ?? null,
+        datasetVersion: riskAssessment.datasetVersion ?? null,
         error: riskAssessment.error ?? null,
         trigger: 'reassess',
       },
@@ -276,6 +412,7 @@ export function createLoanController(config: Config) {
     const { status, limit = 25, before } = listInput.parse(req.query)
     const filter = {
       ...(user.role === 'Borrower' ? { borrower: user._id } : {}),
+      ...(user.role === 'Lender' ? { assignedLenderId: user._id } : {}),
       ...(status ? { status } : {}),
       ...(before ? { _id: { $lt: before } } : {}),
     }
@@ -290,16 +427,22 @@ export function createLoanController(config: Config) {
   async function getLoan(req: Request, res: Response) {
     const user = account(req)
     const id = objectId.parse(req.params.id)
-    const loan = await Loan.findOne({ _id: id, ...(user.role === 'Borrower' ? { borrower: user._id } : {}) })
-    if (!loan) throw notFound()
+    const loan = await Loan.findOne(loanAccessFilter(id, user))
+    if (!loan) {
+      if (user.role === 'Lender' && (await Loan.exists({ _id: id }))) throw forbidden()
+      throw notFound()
+    }
     res.json({ loan: view(loan, user.role === 'Auditor') })
   }
 
   async function getLoanBlockchain(req: Request, res: Response) {
     const user = account(req)
     const id = objectId.parse(req.params.id)
-    const loan = await Loan.findOne({ _id: id, ...(user.role === 'Borrower' ? { borrower: user._id } : {}) })
-    if (!loan) throw notFound()
+    const loan = await Loan.findOne(loanAccessFilter(id, user))
+    if (!loan) {
+      if (user.role === 'Lender' && (await Loan.exists({ _id: id }))) throw forbidden()
+      throw notFound()
+    }
     const live = await blockchain.inspectLoan(loan.id)
     res.json({
       loanId: loan.id,
@@ -311,8 +454,11 @@ export function createLoanController(config: Config) {
   async function registerLoanOnChain(req: Request, res: Response) {
     const user = account(req)
     const id = objectId.parse(req.params.id)
-    const loan = await Loan.findOne({ _id: id, ...(user.role === 'Borrower' ? { borrower: user._id } : {}) })
-    if (!loan) throw notFound()
+    const loan = await Loan.findOne(loanAccessFilter(id, user))
+    if (!loan) {
+      if (user.role === 'Lender' && (await Loan.exists({ _id: id }))) throw forbidden()
+      throw notFound()
+    }
     if (!blockchain.enabled) {
       throw new ApiError(503, 'BLOCKCHAIN_DISABLED', 'Local Hardhat blockchain is not configured on the backend.')
     }
@@ -378,12 +524,54 @@ export function createLoanController(config: Config) {
     res.json({ loan: view(updated) })
   }
 
+  async function assignLoan(req: Request, res: Response) {
+    const user = account(req)
+    const id = objectId.parse(req.params.id)
+    const { lenderId } = loanAssignInput.parse(req.body)
+
+    const existing = await Loan.findById(id)
+    if (!existing) throw notFound()
+
+    if (lenderId !== null) {
+      const targetLender = await User.findOne({ _id: lenderId, role: 'Lender', status: 'Active' }).select('_id').lean()
+      if (!targetLender) {
+        throw new ApiError(400, 'INVALID_LENDER', 'Select an active Lender account to assign this loan.')
+      }
+    }
+
+    const previousAssignedLenderId = existing.assignedLenderId ? String(existing.assignedLenderId) : null
+    const updated = await Loan.findByIdAndUpdate(
+      id,
+      { $set: { assignedLenderId: lenderId } },
+      { returnDocument: 'after', runValidators: true },
+    )
+    if (!updated) throw notFound()
+
+    await recordAuditEvent({
+      actorId: user.id,
+      actorRole: user.role as Role,
+      action: 'LOAN_ASSIGNED',
+      entityType: 'Loan',
+      entityId: updated.id,
+      borrowerId: updated.borrower.toString(),
+      details: {
+        loanId: updated.id,
+        assignedLenderId: lenderId,
+        previousAssignedLenderId,
+        status: 'SUCCESS',
+      },
+    })
+
+    res.json({ loan: view(updated) })
+  }
+
   async function decideLoan(req: Request, res: Response) {
     const user = account(req)
     const id = objectId.parse(req.params.id)
     const input = decisionInput.parse(req.body)
     const pending = await Loan.findById(id)
     if (!pending) throw notFound()
+    if (String(pending.assignedLenderId ?? '') !== user.id) throw forbidden()
     if (pending.status !== 'Pending') throw new ApiError(409, 'ALREADY_DECIDED', 'Only pending applications can be decided.')
 
     let bc: Awaited<ReturnType<typeof blockchain.decideLoan>> | null = null
@@ -482,6 +670,7 @@ export function createLoanController(config: Config) {
     const id = objectId.parse(req.params.id)
     const current = await Loan.findById(id)
     if (!current) throw notFound()
+    if (String(current.assignedLenderId ?? '') !== user.id) throw forbidden()
     if (current.status !== 'Approved' || current.approved <= 0 || current.disbursedAt) {
       throw new ApiError(409, 'CANNOT_DISBURSE', 'Only approved loans that have not been disbursed can be disbursed.')
     }
@@ -754,6 +943,7 @@ export function createLoanController(config: Config) {
     getLoan,
     getLoanBlockchain,
     registerLoanOnChain,
+    assignLoan,
     decideLoan,
     disburseLoan,
     repayLoan,

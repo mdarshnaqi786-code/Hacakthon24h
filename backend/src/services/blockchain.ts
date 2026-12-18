@@ -11,6 +11,8 @@ export const FINTRUST_LOAN_ABI = [
   'function rejectLoan(string loanId, string reason)',
   'function disburseLoan(string loanId)',
   'function makeRepayment(string loanId, uint256 amount) payable',
+  'function recordDocumentReference(string loanId, string documentId, string ipfsCid, bytes32 contentHash)',
+  'function getLoanDocuments(string loanId) view returns (tuple(string documentId, string ipfsCid, bytes32 contentHash, address recordedBy, uint256 timestamp)[])',
   'function isLoanRegistered(string loanId) view returns (bool)',
   'function totalLoans() view returns (uint256)',
   'function getLoan(string loanId) view returns (tuple(string loanId, address borrower, uint256 approvedAmount, uint256 repaymentAmount, uint256 durationMonths, uint256 amountRepaid, uint256 outstandingBalance, uint8 status, address decisionBy, uint256 createdAt, uint256 decidedAt, uint256 disbursedAt, string decisionReason))',
@@ -21,6 +23,7 @@ export const FINTRUST_LOAN_ABI = [
   'event LoanDisbursed(string indexed loanIdIndex, string loanId, address indexed borrower, uint256 amount, uint256 timestamp)',
   'event RepaymentMade(string indexed loanIdIndex, string loanId, address indexed payer, uint256 amount, uint256 totalRepaid, uint256 outstandingBalance, uint256 timestamp)',
   'event LoanCompleted(string indexed loanIdIndex, string loanId, uint256 timestamp)',
+  'event DocumentReferenced(string indexed loanIdIndex, string loanId, string documentId, string ipfsCid, bytes32 contentHash, address indexed recordedBy, uint256 timestamp)',
   'error UnauthorizedAdmin(address caller)',
   'error UnauthorizedLender(address caller)',
   'error UnauthorizedBorrower(address caller)',
@@ -350,6 +353,27 @@ export function createBlockchainService(config: Config) {
         syncStatus: 'Synced',
         txEntries,
       }
+    },
+
+    async recordDocumentReference(
+      loanId: string,
+      documentId: string,
+      ipfsCid: string,
+      originalFileHashHex: string,
+    ): Promise<{ transactionHash: string; blockNumber: number } | null> {
+      if (!enabled || !contract) return null
+      const normalizedHash = originalFileHashHex.startsWith('0x')
+        ? originalFileHashHex
+        : `0x${originalFileHashHex}`
+      if (!/^0x[a-fA-F0-9]{64}$/.test(normalizedHash)) return null
+      const registered = await contract.isLoanRegistered(loanId) as boolean
+      if (!registered) return null
+      const { receipt } = await exec(
+        () => contract!.recordDocumentReference(loanId, documentId, ipfsCid, normalizedHash),
+        'DocumentReferenced',
+        0,
+      )
+      return { transactionHash: receipt.hash, blockNumber: receipt.blockNumber }
     },
 
     async inspectLoan(loanId: string) {

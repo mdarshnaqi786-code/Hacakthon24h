@@ -40,11 +40,20 @@ contract FinTrustLoan {
         uint256 timestamp;
     }
 
+    struct DocumentReference {
+        string documentId;
+        string ipfsCid;
+        bytes32 contentHash;
+        address recordedBy;
+        uint256 timestamp;
+    }
+
     address public admin;
     mapping(address => bool) public authorizedLenders;
     mapping(bytes32 => LoanRecord) private loans;
     mapping(bytes32 => TransactionRecord[]) private loanTransactions;
     string[] private allLoanIds;
+    mapping(bytes32 => DocumentReference[]) private loanDocuments;
 
     error UnauthorizedAdmin(address caller);
     error UnauthorizedLender(address caller);
@@ -101,6 +110,15 @@ contract FinTrustLoan {
     event LoanCompleted(
         string indexed loanIdIndex,
         string loanId,
+        uint256 timestamp
+    );
+    event DocumentReferenced(
+        string indexed loanIdIndex,
+        string loanId,
+        string documentId,
+        string ipfsCid,
+        bytes32 contentHash,
+        address indexed recordedBy,
         uint256 timestamp
     );
 
@@ -380,6 +398,60 @@ contract FinTrustLoan {
         bytes32 key = _loanKey(loanId);
         if (loans[key].status == LoanStatus.None) revert LoanNotFound(loanId);
         return loanTransactions[key];
+    }
+
+    function recordDocumentReference(
+        string calldata loanId,
+        string calldata documentId,
+        string calldata ipfsCid,
+        bytes32 contentHash
+    ) external onlyLenderOrAdmin {
+        bytes32 key = _loanKey(loanId);
+        if (loans[key].status == LoanStatus.None) revert LoanNotFound(loanId);
+        if (
+            bytes(documentId).length == 0 ||
+            bytes(ipfsCid).length == 0 ||
+            contentHash == bytes32(0)
+        ) {
+            revert InvalidLoanParameters();
+        }
+
+        loanDocuments[key].push(
+            DocumentReference({
+                documentId: documentId,
+                ipfsCid: ipfsCid,
+                contentHash: contentHash,
+                recordedBy: msg.sender,
+                timestamp: block.timestamp
+            })
+        );
+
+        loanTransactions[key].push(
+            TransactionRecord({
+                action: "DocumentReferenced",
+                actor: msg.sender,
+                amount: 0,
+                timestamp: block.timestamp
+            })
+        );
+
+        emit DocumentReferenced(
+            loanId,
+            loanId,
+            documentId,
+            ipfsCid,
+            contentHash,
+            msg.sender,
+            block.timestamp
+        );
+    }
+
+    function getLoanDocuments(
+        string calldata loanId
+    ) external view returns (DocumentReference[] memory) {
+        bytes32 key = _loanKey(loanId);
+        if (loans[key].status == LoanStatus.None) revert LoanNotFound(loanId);
+        return loanDocuments[key];
     }
 
     function totalLoans() external view returns (uint256) {

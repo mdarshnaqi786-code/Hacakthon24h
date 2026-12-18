@@ -70,6 +70,28 @@ export declare namespace FinTrustLoan {
     decisionReason: string;
   };
 
+  export type DocumentReferenceStruct = {
+    documentId: string;
+    ipfsCid: string;
+    contentHash: BytesLike;
+    recordedBy: AddressLike;
+    timestamp: BigNumberish;
+  };
+
+  export type DocumentReferenceStructOutput = [
+    documentId: string,
+    ipfsCid: string,
+    contentHash: string,
+    recordedBy: string,
+    timestamp: bigint
+  ] & {
+    documentId: string;
+    ipfsCid: string;
+    contentHash: string;
+    recordedBy: string;
+    timestamp: bigint;
+  };
+
   export type TransactionRecordStruct = {
     action: string;
     actor: AddressLike;
@@ -93,9 +115,11 @@ export interface FinTrustLoanInterface extends Interface {
       | "authorizedLenders"
       | "disburseLoan"
       | "getLoan"
+      | "getLoanDocuments"
       | "getLoanTransactions"
       | "isLoanRegistered"
       | "makeRepayment"
+      | "recordDocumentReference"
       | "registerLoan"
       | "rejectLoan"
       | "setLenderAuthorization"
@@ -104,6 +128,7 @@ export interface FinTrustLoanInterface extends Interface {
 
   getEvent(
     nameOrSignatureOrTopic:
+      | "DocumentReferenced"
       | "LenderAuthorizationUpdated"
       | "LoanApproved"
       | "LoanCompleted"
@@ -128,6 +153,10 @@ export interface FinTrustLoanInterface extends Interface {
   ): string;
   encodeFunctionData(functionFragment: "getLoan", values: [string]): string;
   encodeFunctionData(
+    functionFragment: "getLoanDocuments",
+    values: [string]
+  ): string;
+  encodeFunctionData(
     functionFragment: "getLoanTransactions",
     values: [string]
   ): string;
@@ -138,6 +167,10 @@ export interface FinTrustLoanInterface extends Interface {
   encodeFunctionData(
     functionFragment: "makeRepayment",
     values: [string, BigNumberish]
+  ): string;
+  encodeFunctionData(
+    functionFragment: "recordDocumentReference",
+    values: [string, string, string, BytesLike]
   ): string;
   encodeFunctionData(
     functionFragment: "registerLoan",
@@ -171,6 +204,10 @@ export interface FinTrustLoanInterface extends Interface {
   ): Result;
   decodeFunctionResult(functionFragment: "getLoan", data: BytesLike): Result;
   decodeFunctionResult(
+    functionFragment: "getLoanDocuments",
+    data: BytesLike
+  ): Result;
+  decodeFunctionResult(
     functionFragment: "getLoanTransactions",
     data: BytesLike
   ): Result;
@@ -183,6 +220,10 @@ export interface FinTrustLoanInterface extends Interface {
     data: BytesLike
   ): Result;
   decodeFunctionResult(
+    functionFragment: "recordDocumentReference",
+    data: BytesLike
+  ): Result;
+  decodeFunctionResult(
     functionFragment: "registerLoan",
     data: BytesLike
   ): Result;
@@ -192,6 +233,40 @@ export interface FinTrustLoanInterface extends Interface {
     data: BytesLike
   ): Result;
   decodeFunctionResult(functionFragment: "totalLoans", data: BytesLike): Result;
+}
+
+export namespace DocumentReferencedEvent {
+  export type InputTuple = [
+    loanIdIndex: string,
+    loanId: string,
+    documentId: string,
+    ipfsCid: string,
+    contentHash: BytesLike,
+    recordedBy: AddressLike,
+    timestamp: BigNumberish
+  ];
+  export type OutputTuple = [
+    loanIdIndex: string,
+    loanId: string,
+    documentId: string,
+    ipfsCid: string,
+    contentHash: string,
+    recordedBy: string,
+    timestamp: bigint
+  ];
+  export interface OutputObject {
+    loanIdIndex: string;
+    loanId: string;
+    documentId: string;
+    ipfsCid: string;
+    contentHash: string;
+    recordedBy: string;
+    timestamp: bigint;
+  }
+  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
+  export type Filter = TypedDeferredTopicFilter<Event>;
+  export type Log = TypedEventLog<Event>;
+  export type LogDescription = TypedLogDescription<Event>;
 }
 
 export namespace LenderAuthorizationUpdatedEvent {
@@ -448,6 +523,12 @@ export interface FinTrustLoan extends BaseContract {
     "view"
   >;
 
+  getLoanDocuments: TypedContractMethod<
+    [loanId: string],
+    [FinTrustLoan.DocumentReferenceStructOutput[]],
+    "view"
+  >;
+
   getLoanTransactions: TypedContractMethod<
     [loanId: string],
     [FinTrustLoan.TransactionRecordStructOutput[]],
@@ -460,6 +541,17 @@ export interface FinTrustLoan extends BaseContract {
     [loanId: string, amount: BigNumberish],
     [void],
     "payable"
+  >;
+
+  recordDocumentReference: TypedContractMethod<
+    [
+      loanId: string,
+      documentId: string,
+      ipfsCid: string,
+      contentHash: BytesLike
+    ],
+    [void],
+    "nonpayable"
   >;
 
   registerLoan: TypedContractMethod<
@@ -521,6 +613,13 @@ export interface FinTrustLoan extends BaseContract {
     "view"
   >;
   getFunction(
+    nameOrSignature: "getLoanDocuments"
+  ): TypedContractMethod<
+    [loanId: string],
+    [FinTrustLoan.DocumentReferenceStructOutput[]],
+    "view"
+  >;
+  getFunction(
     nameOrSignature: "getLoanTransactions"
   ): TypedContractMethod<
     [loanId: string],
@@ -536,6 +635,18 @@ export interface FinTrustLoan extends BaseContract {
     [loanId: string, amount: BigNumberish],
     [void],
     "payable"
+  >;
+  getFunction(
+    nameOrSignature: "recordDocumentReference"
+  ): TypedContractMethod<
+    [
+      loanId: string,
+      documentId: string,
+      ipfsCid: string,
+      contentHash: BytesLike
+    ],
+    [void],
+    "nonpayable"
   >;
   getFunction(
     nameOrSignature: "registerLoan"
@@ -568,6 +679,13 @@ export interface FinTrustLoan extends BaseContract {
     nameOrSignature: "totalLoans"
   ): TypedContractMethod<[], [bigint], "view">;
 
+  getEvent(
+    key: "DocumentReferenced"
+  ): TypedContractEvent<
+    DocumentReferencedEvent.InputTuple,
+    DocumentReferencedEvent.OutputTuple,
+    DocumentReferencedEvent.OutputObject
+  >;
   getEvent(
     key: "LenderAuthorizationUpdated"
   ): TypedContractEvent<
@@ -619,6 +737,17 @@ export interface FinTrustLoan extends BaseContract {
   >;
 
   filters: {
+    "DocumentReferenced(string,string,string,string,bytes32,address,uint256)": TypedContractEvent<
+      DocumentReferencedEvent.InputTuple,
+      DocumentReferencedEvent.OutputTuple,
+      DocumentReferencedEvent.OutputObject
+    >;
+    DocumentReferenced: TypedContractEvent<
+      DocumentReferencedEvent.InputTuple,
+      DocumentReferencedEvent.OutputTuple,
+      DocumentReferencedEvent.OutputObject
+    >;
+
     "LenderAuthorizationUpdated(address,bool)": TypedContractEvent<
       LenderAuthorizationUpdatedEvent.InputTuple,
       LenderAuthorizationUpdatedEvent.OutputTuple,

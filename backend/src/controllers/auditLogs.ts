@@ -19,7 +19,7 @@ function roleScopeFilter(userId: string, role: Role): Record<string, unknown> {
   if (role === 'Borrower') {
     return { borrowerId: userId }
   }
-  return { entityType: { $in: ['Loan', 'Repayment', 'Blockchain'] } }
+  return { entityType: { $in: ['Loan', 'Repayment', 'Blockchain', 'Document'] } }
 }
 
 export async function listAuditLogs(req: Request, res: Response) {

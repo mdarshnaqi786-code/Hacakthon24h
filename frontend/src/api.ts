@@ -84,15 +84,144 @@ export async function api<T>(path: string, token?: string, method = 'GET', body?
 }
 
 export const errorText = (e: unknown) => e instanceof Error ? e.message : 'The request was unsuccessful.'
-export const appPayload = ({ occupation, employment, income, expense, debt, history, stability, amount, tenure, purpose }: Form) => ({
-  occupation, employment, income, expense, debt, history, stability, amount, tenure, purpose,
+export const appPayload = (
+  {
+    occupation,
+    employment,
+    income,
+    expense,
+    debt,
+    existingLoanCount,
+    history,
+    latePaymentsLast12Months,
+    previousDefault,
+    stability,
+    employmentDurationMonths,
+    savingsBalance,
+    amount,
+    tenure,
+    purpose,
+  }: Form,
+  documentIds?: string[],
+) => ({
+  occupation,
+  employment,
+  income,
+  expense,
+  debt,
+  existingLoanCount,
+  history,
+  latePaymentsLast12Months,
+  previousDefault,
+  stability,
+  employmentDurationMonths,
+  savingsBalance,
+  amount,
+  tenure,
+  purpose,
+  ...(documentIds && documentIds.length ? { documentIds } : {}),
 })
 export const toApp = (a: Application): Application => ({
   ...a,
   risk: a.risk ?? (a.riskAssessment?.status === 'Completed' ? a.riskAssessment.risk ?? undefined : undefined),
-  docs: [],
+  docs: a.documentIds ?? [],
+  assignedLenderId: a.assignedLenderId ?? null,
   verified: false,
 })
+
+export const assignLoan = async (id: string, lenderId: string | null, token: string): Promise<Application> => {
+  const data = await api<{ loan: Application }>(`/loans/${id}/assign`, token, 'PATCH', { lenderId })
+  return toApp(data.loan)
+}
+
+export type RiskCounts = { Low: number; Medium: number; High: number }
+
+export type DatasetAnalyticsSummary = {
+  available: boolean
+  datasetVersion: string
+  filename: string
+  totalRows: number
+  totalColumns: number
+  mlFeatureCount: number
+  rawFeatureCount: number
+  derivedFeatureCount: number
+  excludedFeatures: string[]
+  leakageNote: string
+  missingValues: number
+  duplicateRows: number
+  benchmarkAprPercent: number
+  classOrder: ('Low' | 'Medium' | 'High')[]
+  classDistribution: { risk: 'Low' | 'Medium' | 'High'; count: number; pct: number }[]
+  imbalanceRatio: number
+  repaymentHistoryByRisk: { label: string; Low: number; Medium: number; High: number; total: number }[]
+  incomeStabilityByRisk: { label: string; Low: number; Medium: number; High: number; total: number }[]
+  previousDefaultByRisk: { label: string; Low: number; Medium: number; High: number; total: number }[]
+  featureMeansByRisk: {
+    feature: string
+    label: string
+    unit: 'inr' | 'ratio' | 'count' | 'months' | 'pct'
+    Low: number
+    Medium: number
+    High: number
+  }[]
+  dataQualityNotes: string[]
+  syntheticDisclaimer: string
+}
+
+export type ModelPerClassMetric = {
+  precision: number
+  recall: number
+  f1_score: number
+  f1?: number
+  support: number
+}
+
+export type ModelAblationMetric = {
+  accuracy?: number
+  macro_precision?: number
+  macro_recall?: number
+  macro_f1: number
+  weighted_f1: number
+  roc_auc_ovr_macro: number | null
+  roc_auc_ovr_weighted?: number | null
+}
+
+export type ModelMetricsData = {
+  model_name?: string
+  model_version?: string
+  dataset_version?: string
+  feature_set?: string
+  class_order?: ('Low' | 'Medium' | 'High')[]
+  synthetic_disclaimer?: string
+  benchmark_apr_percent?: number
+  training_rows?: number
+  validation_rows?: number
+  metrics?: {
+    macro_precision?: number
+    macro_recall?: number
+    macro_f1?: number
+    weighted_f1?: number
+    accuracy?: number
+    roc_auc_ovr_macro?: number | null
+    roc_auc_ovr_weighted?: number | null
+    per_class?: Partial<Record<'Low' | 'Medium' | 'High', ModelPerClassMetric>>
+    confusion_matrix?: number[][]
+  }
+  ablation_results?: Record<string, Record<string, ModelAblationMetric>>
+  excluded_features?: string[]
+  trained_at?: string
+}
+
+export type AiMetricsResponse = {
+  modelAvailable: boolean
+  modelMetrics: ModelMetricsData | null
+  modelError: string | null
+  datasetStats: DatasetAnalyticsSummary | null
+}
+
+export async function getAiMetrics(token: string) {
+  return api<AiMetricsResponse>('/ai/metrics', token)
+}
 
 export async function restoreSession() {
   return api<Session>('/me')
@@ -289,5 +418,193 @@ export async function walletAuth(purpose: 'link' | 'login', token?: string) {
   const hex = Array.from(new TextEncoder().encode(message), b => b.toString(16).padStart(2, '0')).join('')
   const signature = await provider.request({ method: 'personal_sign', params: [`0x${hex}`, address] })
   return api<Session>(`/auth/wallet/${purpose}/verify`, token, 'POST', { nonce, signature })
+}
+
+export const DOCUMENT_CATEGORIES = [
+  'Aadhaar Card',
+  'PAN Card',
+  'Bank Statement',
+] as const
+export type DocumentCategory = typeof DOCUMENT_CATEGORIES[number]
+
+export const ALLOWED_DOCUMENT_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.webp'] as const
+export const MAX_DOCUMENT_SIZE_BYTES = 10 * 1024 * 1024
+
+export type DocumentRecord = {
+  id: string
+  documentId: string
+  ownerId?: string
+  borrowerId?: string
+  loanId: string | null
+  documentName: string
+  documentType: DocumentCategory
+  mimeType: string
+  fileSize: number
+  ipfsCid: string
+  encryptedFileHash: string
+  originalFileHash: string
+  encryptionAlgorithm: string
+  uploadedAt: string
+  uploadedBy?: string
+  verificationStatus: 'Pending' | 'Verified' | 'Failed'
+  lastVerifiedAt: string | null
+  lastVerificationError: string | null
+  blockchainTransactionHash: string | null
+  archived: boolean
+  archivedAt: string | null
+  archiveReason: string | null
+}
+
+export type DocumentStorageStatus = {
+  pinataConfigured: boolean
+  encryptionConfigured: boolean
+  storageReady: boolean
+  maxFileSizeBytes: number
+  allowedExtensions: string[]
+  allowedMimeTypes: string[]
+  encryptionAlgorithm: string
+}
+
+export type DocumentVerificationResult = {
+  valid: boolean
+  documentId: string
+  ipfsCid: string
+  originalFileHash: string
+  retrievedFileHash: string | null
+  encryptedFileHash: string
+  retrievedEncryptedHash: string | null
+  encryptedHashMatch: boolean
+  authTagValid: boolean
+  originalHashMatch: boolean
+  verificationStatus: 'Verified' | 'Failed'
+  verifiedAt: string
+  identityAuthenticityVerified?: boolean
+  message: string
+}
+
+export type DocumentArchiveResult = {
+  document: DocumentRecord
+  unpinned: boolean
+  message: string
+}
+
+export function validateClientDocumentFile(file: File): string | null {
+  if (file.size === 0) return 'Selected file is empty.'
+  if (file.size > MAX_DOCUMENT_SIZE_BYTES) return 'File exceeds the 10 MB maximum upload limit.'
+  const lower = file.name.toLowerCase()
+  const okExt = ALLOWED_DOCUMENT_EXTENSIONS.some(ext => lower.endsWith(ext))
+  if (!okExt) return `Unsupported file format. Allowed: ${ALLOWED_DOCUMENT_EXTENSIONS.join(', ')}.`
+  return null
+}
+
+export async function getDocumentStorageStatus(token: string) {
+  return api<DocumentStorageStatus>('/documents/status', token)
+}
+
+export async function listDocuments(
+  token: string,
+  params: { loanId?: string; documentType?: string; verificationStatus?: string; includeArchived?: boolean } = {},
+) {
+  const qs = new URLSearchParams()
+  if (params.loanId) qs.set('loanId', params.loanId)
+  if (params.documentType) qs.set('documentType', params.documentType)
+  if (params.verificationStatus) qs.set('verificationStatus', params.verificationStatus)
+  if (params.includeArchived) qs.set('includeArchived', 'true')
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return api<{ documents: DocumentRecord[] }>(`/documents${suffix}`, token)
+}
+
+export async function getDocument(token: string, id: string) {
+  return api<{ document: DocumentRecord }>(`/documents/${encodeURIComponent(id)}`, token)
+}
+
+export function uploadDocument(
+  token: string,
+  file: File,
+  options: { documentType: DocumentCategory; loanId?: string; onProgress?: (percent: number) => void },
+): Promise<{ document: DocumentRecord }> {
+  return new Promise((resolve, reject) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('documentType', options.documentType)
+    if (options.loanId) formData.append('loanId', options.loanId)
+
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `${base}/documents/upload`)
+    xhr.withCredentials = true
+    xhr.timeout = 45_000
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest')
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable && options.onProgress) {
+        options.onProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)))
+      }
+    }
+
+    xhr.onload = () => {
+      let data: { document?: DocumentRecord; error?: { message?: string; fields?: { field: string; message: string }[] } } = {}
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : {}
+      } catch {
+        reject(new RequestError(xhr.status, `Upload returned HTTP ${xhr.status}.`))
+        return
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data.document) {
+        options.onProgress?.(100)
+        resolve({ document: data.document })
+        return
+      }
+      const message = data.error?.fields?.map(f => `${f.field ? f.field + ': ' : ''}${f.message}`).join(' ')
+        || data.error?.message
+        || `Upload failed (HTTP ${xhr.status}).`
+      reject(new RequestError(xhr.status, message))
+    }
+
+    xhr.onerror = () => reject(new Error('Network error while uploading document. Check backend connectivity.'))
+    xhr.ontimeout = () => reject(new Error('Document upload timed out. Please try again.'))
+    xhr.send(formData)
+  })
+}
+
+export async function downloadDocument(token: string, id: string, fallbackName: string) {
+  const response = await fetch(`${base}/documents/${encodeURIComponent(id)}/download`, {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(30_000),
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  })
+  if (!response.ok) {
+    let message = `Could not retrieve document (HTTP ${response.status}).`
+    try {
+      const data = await response.json() as { error?: { message?: string } }
+      if (data.error?.message) message = data.error.message
+    } catch {
+      // Keep fallback message
+    }
+    throw new RequestError(response.status, message)
+  }
+  const blob = await response.blob()
+  const disposition = response.headers.get('content-disposition') ?? ''
+  const match = /filename="?([^";\n]+)"?/i.exec(disposition)
+  const fileName = match?.[1] || fallbackName
+  return {
+    blob,
+    fileName,
+    cid: response.headers.get('x-document-cid'),
+    originalHash: response.headers.get('x-original-sha256'),
+  }
+}
+
+export async function verifyDocument(token: string, id: string) {
+  return api<DocumentVerificationResult>(`/documents/${encodeURIComponent(id)}/verify`, token)
+}
+
+export async function archiveDocument(token: string, id: string, options: { reason?: string; unpin?: boolean } = {}) {
+  return api<DocumentArchiveResult>(`/documents/${encodeURIComponent(id)}`, token, 'DELETE', options)
 }
 

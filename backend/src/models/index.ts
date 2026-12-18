@@ -27,19 +27,42 @@ export const WalletChallenge = model('WalletChallenge', walletSchema)
 const explanationSchema = new Schema({
   feature: { type: String, required: true },
   label: { type: String, required: true },
-  value: { type: Number, required: true },
+  value: { type: Schema.Types.Mixed, required: true },
   effect_pp: { type: Number, required: true },
   importance: { type: Number, required: true },
   direction: { type: String, enum: ['increases_risk', 'decreases_risk', 'neutral'], required: true },
 }, { _id: false })
 
+const derivedMetricsSchema = new Schema({
+  estimatedNewEmiInr: { type: Number, required: true },
+  debtToIncomeRatio: { type: Number, required: true },
+  expenseToIncomeRatio: { type: Number, required: true },
+  loanToAnnualIncomeRatio: { type: Number, required: true },
+  savingsToLoanRatio: { type: Number, required: true },
+  benchmarkAprPercent: { type: Number, required: true },
+}, { _id: false })
+
+const classProbabilitiesSchema = new Schema({
+  Low: { type: Number, required: true },
+  Medium: { type: Number, required: true },
+  High: { type: Number, required: true },
+}, { _id: false })
+
 const riskAssessmentSchema = new Schema({
   status: { type: String, enum: ['Pending', 'Completed', 'Failed'], default: 'Pending', required: true },
   risk: { type: String, enum: ['Low', 'Medium', 'High'] },
+  predictedClass: Number,
+  classOrder: { type: [String], default: ['Low', 'Medium', 'High'] },
+  classProbabilities: { type: classProbabilitiesSchema, default: undefined },
+  confidence: Number,
+  highRiskProbability: Number,
   probability: Number,
   probabilityPercent: Number,
   prediction: Number,
   model: String,
+  modelVersion: String,
+  datasetVersion: String,
+  derivedMetrics: { type: derivedMetricsSchema, default: undefined },
   explanations: { type: [explanationSchema], default: [] },
   note: String,
   error: String,
@@ -78,6 +101,13 @@ const loanSchema = new Schema({
   income: { type: Number, required: true },
   expense: { type: Number, required: true },
   debt: { type: Number, required: true },
+  existingLoanCount: { type: Number, default: 0, min: 0 },
+  latePaymentsLast12Months: { type: Number, default: 0, min: 0 },
+  previousDefault: { type: String, enum: ['No', 'Yes'], default: 'No' },
+  employmentDurationMonths: { type: Number, default: 0, min: 0 },
+  savingsBalance: { type: Number, default: 0, min: 0 },
+  benchmarkAprPercent: { type: Number, default: 12, min: 0, max: 60 },
+  derivedMetrics: { type: derivedMetricsSchema, default: undefined },
   history: { type: String, required: true },
   stability: { type: String, required: true },
   amount: { type: Number, required: true },
@@ -87,6 +117,7 @@ const loanSchema = new Schema({
   approved: { type: Number, default: 0, required: true },
   reason: String,
   decidedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  assignedLenderId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   decidedAt: Date,
   disbursedAt: Date,
   outstanding: { type: Number, default: 0, min: 0 },
@@ -100,10 +131,12 @@ const loanSchema = new Schema({
     }, { _id: false })],
     default: [],
   },
+  documentIds: { type: [String], default: [] },
   riskAssessment: { type: riskAssessmentSchema, default: () => ({ status: 'Pending', explanations: [] }) },
   blockchain: { type: blockchainSchema, default: () => ({ onChainStatus: 'NotRegistered', amountRepaid: 0, syncStatus: 'NotSynced', transactions: [] }) },
 }, { timestamps: true })
 loanSchema.index({ borrower: 1, _id: -1 })
+loanSchema.index({ assignedLenderId: 1, _id: -1 })
 loanSchema.index({ status: 1, _id: -1 })
 export const Loan = model('Loan', loanSchema)
 
@@ -161,3 +194,48 @@ for (const op of ['updateOne', 'updateMany', 'findOneAndUpdate', 'replaceOne', '
 
 export const AuditLog = model('AuditLog', auditLogSchema, 'audit_logs')
 
+export const documentTypes = [
+  'Aadhaar Card',
+  'PAN Card',
+  'Bank Statement',
+] as const
+export type DocumentType = typeof documentTypes[number]
+
+export const documentVerificationStatuses = ['Pending', 'Verified', 'Failed'] as const
+export type DocumentVerificationStatus = typeof documentVerificationStatuses[number]
+
+const documentSchema = new Schema({
+  documentId: { type: String, required: true, unique: true },
+  ownerId: { type: Schema.Types.ObjectId, required: true, ref: 'User' },
+  borrowerId: { type: Schema.Types.ObjectId, required: true, ref: 'User' },
+  loanId: { type: Schema.Types.ObjectId, ref: 'Loan', default: null },
+  documentName: { type: String, required: true },
+  documentType: { type: String, enum: documentTypes, required: true },
+  mimeType: { type: String, required: true },
+  fileSize: { type: Number, required: true, min: 1 },
+  ipfsCid: { type: String, required: true },
+  encryptedFileHash: { type: String, required: true },
+  originalFileHash: { type: String, required: true },
+  encryptionAlgorithm: { type: String, required: true, default: 'aes-256-gcm' },
+  initializationVector: { type: String, required: true, select: false },
+  authenticationTag: { type: String, required: true, select: false },
+  uploadedAt: { type: Date, required: true, default: Date.now },
+  uploadedBy: { type: Schema.Types.ObjectId, required: true, ref: 'User' },
+  verificationStatus: { type: String, enum: documentVerificationStatuses, required: true, default: 'Pending' },
+  lastVerifiedAt: { type: Date, default: null },
+  lastVerificationError: { type: String, default: null },
+  blockchainTransactionHash: { type: String, default: null },
+  archived: { type: Boolean, required: true, default: false },
+  archivedAt: { type: Date, default: null },
+  archivedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  archiveReason: { type: String, default: null },
+}, { timestamps: false, versionKey: false })
+
+documentSchema.index({ ownerId: 1, uploadedAt: -1 })
+documentSchema.index({ borrowerId: 1, uploadedAt: -1 })
+documentSchema.index({ loanId: 1, uploadedAt: -1 })
+documentSchema.index({ ipfsCid: 1 })
+documentSchema.index({ verificationStatus: 1, uploadedAt: -1 })
+documentSchema.index({ archived: 1, uploadedAt: -1 })
+
+export const Document = model('Document', documentSchema, 'documents')

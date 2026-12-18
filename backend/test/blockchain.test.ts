@@ -132,21 +132,26 @@ after(async () => {
 })
 
 test('End-to-end FinTrustLoan smart contract lifecycle via Express API and local Hardhat node', async () => {
-  const tokenFor = async (role: 'Borrower' | 'Lender' | 'Auditor', tag: string) => {
+  const tokenFor = async (role: 'Borrower' | 'Lender' | 'Auditor' | 'Admin', tag: string) => {
     const user = await User.create({
       name: `Chain ${tag}`,
       email: `chain-${tag}@sample.test`,
       passwordHash: await bcrypt.hash('synthetic-pass-1234', 4),
       role,
     })
-    return jwt.sign({}, secret, { subject: user.id, issuer: 'smartlend-api', audience: 'smartlend-web', expiresIn: '15m' })
+    return { id: user.id, token: jwt.sign({}, secret, { subject: user.id, issuer: 'smartlend-api', audience: 'smartlend-web', expiresIn: '15m' }) }
   }
 
-  const [borrowerToken, lenderToken, auditorToken] = await Promise.all([
+  const [borrowerObj, lenderObj, auditorObj, adminObj] = await Promise.all([
     tokenFor('Borrower', 'borrower'),
     tokenFor('Lender', 'lender'),
     tokenFor('Auditor', 'auditor'),
+    tokenFor('Admin', 'admin'),
   ])
+  const borrowerToken = borrowerObj.token
+  const lenderToken = lenderObj.token
+  const auditorToken = auditorObj.token
+  const adminToken = adminObj.token
 
   const req = async (path: string, { method = 'GET', token, body }: { method?: string; token?: string; body?: object } = {}) => {
     const res = await fetch(`${apiBase}${path}`, {
@@ -177,6 +182,7 @@ test('End-to-end FinTrustLoan smart contract lifecycle via Express API and local
   assert.equal(submitted.data.loan.blockchain.contractAddress, contractAddress)
   assert.match(submitted.data.loan.blockchain.transactionHash, /^0x[a-fA-F0-9]{64}$/)
   assert(submitted.data.loan.blockchain.blockNumber > 0)
+  assert.equal((await req(`/loans/${loanId}/assign`, { method: 'PATCH', token: adminToken, body: { lenderId: lenderObj.id } })).status, 200)
 
   // 3. Disbursement before approval is rejected
   assert.equal((await req(`/loans/${loanId}/disburse`, { method: 'POST', token: lenderToken })).status, 409)
@@ -249,6 +255,7 @@ test('End-to-end FinTrustLoan smart contract lifecycle via Express API and local
   // 10. Rejected loan stays Rejected on-chain and cannot be disbursed
   const second = await req('/loans', { method: 'POST', token: borrowerToken, body: financials })
   const secondId = second.data.loan.id as string
+  assert.equal((await req(`/loans/${secondId}/assign`, { method: 'PATCH', token: adminToken, body: { lenderId: lenderObj.id } })).status, 200)
   const rejected = await req(`/loans/${secondId}/decision`, {
     method: 'PATCH',
     token: lenderToken,
@@ -261,6 +268,7 @@ test('End-to-end FinTrustLoan smart contract lifecycle via Express API and local
   // 11. Failed blockchain RPC leaves MongoDB Pending (atomic consistency)
   const third = await req('/loans', { method: 'POST', token: borrowerToken, body: financials })
   const thirdId = third.data.loan.id as string
+  assert.equal((await req(`/loans/${thirdId}/assign`, { method: 'PATCH', token: adminToken, body: { lenderId: lenderObj.id } })).status, 200)
   const brokenPort = await getFreePort()
   const brokenServer = createApp({
     MONGODB_URI: mongo.getUri(),

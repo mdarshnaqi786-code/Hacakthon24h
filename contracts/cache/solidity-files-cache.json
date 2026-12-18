@@ -2,8 +2,8 @@
   "_format": "hh-sol-cache-2",
   "files": {
     "/app/applet/contracts/contracts/FinTrustLoan.sol": {
-      "lastModificationDate": 1797596735041,
-      "contentHash": "1b172cf051da110e732346b9926592ca",
+      "lastModificationDate": 1797613547734,
+      "contentHash": "55966f66e26ee2f02c335484ffb8ab3f",
       "sourceName": "contracts/FinTrustLoan.sol",
       "solcConfig": {
         "version": "0.8.24",

@@ -2,10 +2,15 @@ import mongoose from 'mongoose'
 import { createApp } from './app.js'
 import { connectDatabase } from './config/database.js'
 import { loadConfig } from './config/env.js'
+import { bootstrapInitialAdmin } from './services/bootstrapAdmin.js'
 
 async function main() {
   const config = loadConfig()
   await connectDatabase(config.MONGODB_URI)
+  const bootstrap = await bootstrapInitialAdmin(config)
+  if (bootstrap.created) {
+    console.info(`Bootstrapped initial Admin account (id=${bootstrap.userId}, email=${bootstrap.email}). Remove BOOTSTRAP_ADMIN_* secrets after setup.`)
+  }
   const server = createApp(config).listen(config.PORT, config.HOST, () => console.info(`SmartLend API listening on ${config.HOST}:${config.PORT}`))
   server.on('error', (err: NodeJS.ErrnoException) => {
     console.error('API listener failed:', err.code ?? err.name)

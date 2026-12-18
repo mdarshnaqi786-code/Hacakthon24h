@@ -1,5 +1,5 @@
 import type { ErrorRequestHandler, Request, RequestHandler } from 'express'
-import { rateLimit } from 'express-rate-limit'
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
 import { ZodError } from 'zod'
 import { expandAllowedOrigins } from '../config/env.js'
 import type { Role } from '../models/index.js'
@@ -20,6 +20,30 @@ function readCookie(header: string | undefined, name: string) {
     if (idx > 0 && part.slice(0, idx).trim() === name) return decodeURIComponent(part.slice(idx + 1).trim())
   }
   return undefined
+}
+function extractTrustedForwardedIp(header: string | string[] | undefined, trustProxySetting: unknown): string | null {
+  const hops = typeof trustProxySetting === 'number' && Number.isInteger(trustProxySetting) && trustProxySetting > 0
+    ? trustProxySetting
+    : 0
+  if (!hops || !header) return null
+  const entries = (Array.isArray(header) ? header.join(',') : header)
+    .split(',')
+    .map(part => part.trim())
+    .filter(Boolean)
+  if (entries.length === 0) return null
+  const target = entries[Math.max(0, entries.length - hops)]
+  const match = /\bfor=(?:"?\[?([a-fA-F0-9:.]+)\]?(?::\d+)?"?)/i.exec(target)
+  return match?.[1] ?? null
+}
+function authRateLimitKey(req: Request): string {
+  const trustProxy = req.app.get('trust proxy')
+  const expressIp = req.ip || req.socket.remoteAddress
+  if (expressIp && (!trustProxy || (expressIp !== '127.0.0.1' && expressIp !== '::1' && expressIp !== '::ffff:127.0.0.1'))) {
+    return ipKeyGenerator(expressIp)
+  }
+  const forwardedIp = extractTrustedForwardedIp(req.headers.forwarded, trustProxy)
+  if (forwardedIp) return ipKeyGenerator(forwardedIp)
+  return ipKeyGenerator(expressIp || '127.0.0.1')
 }
 export const authenticate = (auth: ReturnType<typeof createAuth>, webOrigin?: string): RequestHandler => {
   const allowedOrigins = webOrigin ? expandAllowedOrigins(webOrigin) : []
@@ -46,7 +70,11 @@ export const allow = (...roles: Role[]): RequestHandler => (req, _res, next) => 
   next()
 }
 export const authLimit = () => rateLimit({
-  windowMs: 15 * 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false,
+  windowMs: 15 * 60_000,
+  limit: 20,
+  keyGenerator: authRateLimitKey,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
   handler: (_req, _res, next) => next(new ApiError(429, 'RATE_LIMIT', 'Too many authentication requests. Try again later.')),
 })
 export const errors: ErrorRequestHandler = (err, _req, res, next) => {

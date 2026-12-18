@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { features, scenarios, sample, initialApps, initialEvents, affordability, addEvent, integrity, demoHash, money, dateAt, dateLabel, stamp } from './demo'
-import type { Role, Risk, RiskExplanation, Application, Status, Form } from './demo'
-import { api, connected, loadLoans, restoreSession, logoutSession, listUsers, createUserAccount, updateUserAccount, listProducts, createLoanProduct, updateLoanProduct, getLoanBlockchain, listAuditLogs, getAuditLog, verifyAuditLedger, getAuditLedgerStatus, toApp, appPayload, walletAuth, errorText, RequestError } from './api'
-import type { AuditLogEntry, AuditStatusResponse, AuditVerificationResponse, LoanBlockchainResponse, LoanProduct, Session, SessionUser, Ticket } from './api'
+import { features, scenarios, sample, initialApps, initialEvents, affordability, addEvent, integrity, demoHash, money, dateAt, dateLabel, stamp, RISK_CLASSES, REPAYMENT_HISTORY_OPTIONS, INCOME_STABILITY_OPTIONS, PREVIOUS_DEFAULT_OPTIONS, DEFAULT_BENCHMARK_APR_PERCENT, DATASET_VERSION, SYNTHETIC_DISCLAIMER, computePreviewRatios, formatFeatureValue } from './demo'
+import type { Role, Risk, RiskExplanation, Application, Status, Form, ClassProbabilities } from './demo'
+import { api, connected, loadLoans, restoreSession, logoutSession, listUsers, createUserAccount, updateUserAccount, listProducts, createLoanProduct, updateLoanProduct, getLoanBlockchain, listAuditLogs, getAuditLog, verifyAuditLedger, getAuditLedgerStatus, getDocumentStorageStatus, listDocuments, uploadDocument, downloadDocument, verifyDocument, archiveDocument, validateClientDocumentFile, getAiMetrics, DOCUMENT_CATEGORIES, ALLOWED_DOCUMENT_EXTENSIONS, toApp, appPayload, walletAuth, errorText, RequestError } from './api'
+import type { AiMetricsResponse, AuditLogEntry, AuditStatusResponse, AuditVerificationResponse, DocumentCategory, DocumentRecord, DocumentStorageStatus, DocumentVerificationResult, LoanBlockchainResponse, LoanProduct, Session, SessionUser, Ticket } from './api'
 
 const paths: Record<string, string> = {
   logo: 'M12 2 3.5 6.5v10L12 22l8.5-5.5v-10L12 2ZM3.5 6.5 12 12l8.5-5.5M12 12v10M8 4.2l8.4 5.3v5',
@@ -42,7 +42,7 @@ const navs: Record<Role, [string, string, string][][]> = {
   Borrower: [[['Overview', 'overview', 'overview'], ['My Profile', 'user', 'profile'], ['Identity Verification', 'shield', 'identity'], ['Apply for Loan', 'plusfile', 'apply']], [['AI Credit Assessment', 'activity', 'assessment'], ['Loan Recommendations', 'target', 'recommendation'], ['My Loans', 'wallet', 'loans'], ['Repayment History', 'history', 'repayments']], [['Blockchain Records', 'chain', 'ledger'], ['Documents', 'folder', 'documents'], ['Settings', 'settings', 'settings']]],
   Lender: [[['Overview', 'overview', 'overview'], ['Loan Applications', 'file', 'applications'], ['Risk Analysis', 'activity', 'assessment'], ['Approved Loans', 'check', 'approved'], ['Rejected Loans', 'close', 'rejected']], [['Smart Contracts', 'layers', 'contract'], ['Blockchain Transactions', 'chain', 'ledger'], ['Document Verification', 'folder', 'documents'], ['Reports', 'chart', 'reports']]],
   Admin: [[['Overview', 'overview', 'overview'], ['Users & Roles', 'users', 'users'], ['Loan Products', 'layers', 'products'], ['Loan Applications', 'file', 'applications']], [['Blockchain Explorer', 'chain', 'ledger'], ['IPFS Documents', 'folder', 'documents'], ['Reports & Analytics', 'chart', 'reports']]],
-  Auditor: [[['Overview', 'overview', 'overview'], ['Blockchain Explorer', 'chain', 'ledger'], ['Reports & Analytics', 'chart', 'reports']]],
+  Auditor: [[['Overview', 'overview', 'overview'], ['Blockchain Explorer', 'chain', 'ledger'], ['IPFS Documents', 'folder', 'documents'], ['Reports & Analytics', 'chart', 'reports']]],
 }
 const btnBase = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 font-semibold focus-visible:outline-brand disabled:opacity-60'
 function Button({ children, onClick, kind = 'primary', type = 'button', disabled = false }: { children: ReactNode; onClick?: () => void; kind?: 'primary' | 'secondary' | 'danger'; type?: 'button' | 'submit'; disabled?: boolean }) {
@@ -75,29 +75,49 @@ function Table({ columns, rows }: { columns: string[]; rows: ReactNode[][] }) {
 function Logo({ light = false }: { light?: boolean }) {
   return <span className="flex items-center gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-brand text-white shadow-sm"><Icon name="logo" size={23} /></span><span><span className={`block text-lg font-bold leading-tight tracking-tight ${light ? 'text-white' : 'text-ink'}`}>SmartLend <span className={light ? 'text-[#91b7ff]' : 'text-brand'}>AI</span></span><span className={`block text-xs font-medium ${light ? 'text-[#adc2dc]' : 'text-muted'}`}>Intelligent lending</span></span></span>
 }
-function Gauge({ risk, probabilityValue }: { risk: Risk; probabilityValue?: number | null }) {
-  const raw = typeof probabilityValue === 'number' ? probabilityValue : scenarios[risk].probability
+function Gauge({ risk, probabilityValue, labelText }: { risk: Risk; probabilityValue?: number | null; labelText?: string }) {
+  const raw = typeof probabilityValue === 'number' ? probabilityValue : scenarios[risk].highRiskPercent
   const probability = Math.max(0, Math.min(100, Number(raw.toFixed(1))))
   const angle = Math.PI * (1 - probability / 100)
-  return <svg viewBox="0 0 280 157" role="img" aria-label={`${typeof probabilityValue === 'number' ? 'Predicted' : 'Illustrative'} ${risk.toLowerCase()} risk, ${probability}% on a 0 to 100 percent scale`} className="mx-auto mt-4 w-full max-w-[270px]">
+  const stroke = risk === 'Low' ? '#0f766e' : risk === 'High' ? '#dc2626' : '#d97706'
+  return <svg viewBox="0 0 280 157" role="img" aria-label={`${labelText ?? (typeof probabilityValue === 'number' ? 'High-risk probability' : 'Illustrative high-risk share')}: ${probability}% on a 0 to 100 percent scale`} className="mx-auto mt-4 w-full max-w-[270px]">
     <path d="M35 130 A105 105 0 0 1 245 130" pathLength="100" fill="none" stroke="#e8eef8" strokeWidth="16" strokeLinecap="round"/>
-    <path d="M35 130 A105 105 0 0 1 245 130" pathLength="100" fill="none" stroke="#3565dc" strokeWidth="16" strokeLinecap="round" strokeDasharray={`${probability} 100`}/>
+    <path d="M35 130 A105 105 0 0 1 245 130" pathLength="100" fill="none" stroke={stroke} strokeWidth="16" strokeLinecap="round" strokeDasharray={`${probability} 100`}/>
     <circle cx={140 + 105 * Math.cos(angle)} cy={130 - 105 * Math.sin(angle)} r="5" fill="white"/>
     <text x="140" y="98" textAnchor="middle" fill="#10233d" fontSize="37" fontWeight="800">{probability}%</text>
-    <text x="140" y="122" textAnchor="middle" fill="#52627a" fontSize="14">{typeof probabilityValue === 'number' ? 'Predicted probability' : 'Illustrative probability'}</text>
+    <text x="140" y="122" textAnchor="middle" fill="#52627a" fontSize="13">{labelText ?? (typeof probabilityValue === 'number' ? 'Predicted probability' : 'Illustrative probability')}</text>
     <text x="35" y="155" textAnchor="middle" fill="#52627a" fontSize="13">0%</text><text x="245" y="155" textAnchor="middle" fill="#52627a" fontSize="13">100%</text>
   </svg>
+}
+function ClassProbabilityBars({ probabilities, predictedRisk, illustrative = false }: { probabilities: ClassProbabilities; predictedRisk?: Risk | null; illustrative?: boolean }) {
+  const colorMap: Record<Risk, string> = { Low: 'bg-teal-600', Medium: 'bg-amber-500', High: 'bg-red-600' }
+  return <div className="mt-4 space-y-2.5">
+    {RISK_CLASSES.map(cls => {
+      const pct = Math.max(0, Math.min(100, (probabilities[cls] ?? 0) * 100))
+      const isPred = predictedRisk === cls
+      return <div key={cls}>
+        <div className="mb-1 flex items-center justify-between text-sm">
+          <span className={isPred ? 'font-bold text-ink' : 'text-muted'}>{cls} Risk{isPred ? ' (predicted)' : ''}</span>
+          <strong className="tabular-nums">{pct.toFixed(1)}%</strong>
+        </div>
+        <div className="h-2.5 rounded-full bg-slate-100">
+          <div className={`h-full rounded-full ${colorMap[cls]}`} style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+    })}
+    <p className="pt-1 text-xs text-muted">{illustrative ? 'Illustrative Demo Mode class probabilities (not measured by a trained model).' : 'Three-class probability distribution (class order: Low, Medium, High).'}</p>
+  </div>
 }
 function Shap({ risk, explanations, modelName }: { risk: Risk; explanations?: RiskExplanation[]; modelName?: string | null }) {
   const [expanded, setExpanded] = useState(false)
   const items = explanations?.length
     ? explanations.map(e => ({ name: e.feature, label: e.label, effect: e.effect_pp }))
-    : features.map((f, i) => ({ name: f.name, label: f.label, effect: scenarios[risk].effects[i] }))
+    : features.map(f => ({ name: f.name, label: f.label, effect: scenarios[risk].effects[f.name] ?? 0 }))
   const maxScale = Math.max(8, ...items.map(x => Math.abs(x.effect)))
-  return <Card className="p-5 sm:p-6"><Heading title="SHAP Feature Contributions" desc={explanations?.length ? 'How borrower financial features influenced the model prediction.' : 'How individual factors could influence a prediction.'} aside={<Badge tone="slate">{explanations?.length ? (modelName || 'ML Model') : 'Illustrative SHAP'}</Badge>} />
-    <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted"><span className="flex items-center gap-2"><i className="size-2.5 rounded-sm bg-[#109788]" /> Decreases risk</span><span className="flex items-center gap-2"><i className="size-2.5 rounded-sm bg-[#df6d65]" /> Increases risk</span></div>
-    <div className="mt-4 grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_43px] gap-x-2 sm:gap-x-3">
-      {items.slice(0, expanded ? items.length : 5).map(item => <div className="contents" key={item.name}><div className="flex min-h-[35px] items-center py-1 leading-tight" title={item.name}>{item.label}</div><div className="relative border-b border-dashed border-slate-100"><div className="absolute inset-y-0 left-1/2 border-l border-slate-300" /><div className={`absolute top-1/2 h-3 -translate-y-1/2 rounded-sm ${item.effect < 0 ? 'right-1/2 bg-[#109788]' : 'left-1/2 bg-[#df6d65]'}`} style={{ width: `${Math.min(50, Math.abs(item.effect) / maxScale * 50)}%` }} /></div><div className={`self-center text-right font-semibold tabular-nums ${item.effect < 0 ? 'text-teal-800' : 'text-red-800'}`}>{item.effect > 0 ? '+' : item.effect < 0 ? '−' : ''}{Math.abs(item.effect).toFixed(1)}</div></div>)}
+  return <Card className="p-5 sm:p-6"><Heading title="Feature Sensitivity (High-Risk Shift)" desc={explanations?.length ? 'Baseline-shift contribution of each pre-decision feature to High-risk probability.' : 'Illustrative example of how borrower features could shift High-risk probability.'} aside={<Badge tone="slate">{explanations?.length ? (modelName || 'ML Model') : 'Illustrative Demo'}</Badge>} />
+    <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted"><span className="flex items-center gap-2"><i className="size-2.5 rounded-sm bg-[#109788]" /> Decreases High-risk prob.</span><span className="flex items-center gap-2"><i className="size-2.5 rounded-sm bg-[#df6d65]" /> Increases High-risk prob.</span></div>
+    <div className="mt-4 grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_48px] gap-x-2 sm:gap-x-3">
+      {items.slice(0, expanded ? items.length : 6).map(item => <div className="contents" key={item.name}><div className="flex min-h-[35px] items-center py-1 leading-tight" title={item.name}>{item.label}</div><div className="relative border-b border-dashed border-slate-100"><div className="absolute inset-y-0 left-1/2 border-l border-slate-300" /><div className={`absolute top-1/2 h-3 -translate-y-1/2 rounded-sm ${item.effect < 0 ? 'right-1/2 bg-[#109788]' : 'left-1/2 bg-[#df6d65]'}`} style={{ width: `${Math.min(50, Math.abs(item.effect) / maxScale * 50)}%` }} /></div><div className={`self-center text-right font-semibold tabular-nums ${item.effect < 0 ? 'text-teal-800' : 'text-red-800'}`}>{item.effect > 0 ? '+' : item.effect < 0 ? '−' : ''}{Math.abs(item.effect).toFixed(1)}</div></div>)}
       <div /><div className="mt-1 flex justify-between text-xs text-muted"><span>−{maxScale.toFixed(0)} pp</span><span>0</span><span>+{maxScale.toFixed(0)} pp</span></div><div />
     </div>
     <div className="mt-3 border-t border-line pt-1"><button className="flex min-h-11 items-center gap-2 font-semibold text-brand" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>{expanded ? 'Show main features' : `View all ${items.length} features`}<Icon name="down" size={15} /></button></div>
@@ -107,28 +127,89 @@ function Assessment({ risk, setRisk, app, go, created, onAssess, busy = false }:
   const saved = connected && app.id !== 'Demo draft' ? app.riskAssessment : undefined
   const isCompleted = saved?.status === 'Completed' && !!saved.risk
   const displayRisk: Risk = isCompleted && saved.risk ? saved.risk : risk
-  const displayProb = isCompleted && typeof saved.probabilityPercent === 'number' ? saved.probabilityPercent : scenarios[displayRisk].probability
+  const classProbs: ClassProbabilities = isCompleted && saved.classProbabilities
+    ? saved.classProbabilities
+    : scenarios[displayRisk].classProbabilities
+  const highRiskPct = isCompleted && typeof saved.highRiskProbability === 'number'
+    ? Number((saved.highRiskProbability * 100).toFixed(1))
+    : isCompleted && typeof saved.probabilityPercent === 'number'
+      ? saved.probabilityPercent
+      : scenarios[displayRisk].highRiskPercent
+  const confidencePct = isCompleted && typeof saved.confidence === 'number'
+    ? `${(saved.confidence * 100).toFixed(1)}%`
+    : `${(classProbs[displayRisk] * 100).toFixed(1)}%`
+  const derived = (isCompleted && saved.derivedMetrics) || app.derivedMetrics || computePreviewRatios({
+    income: app.income,
+    expense: app.expense,
+    debt: app.debt,
+    savingsBalance: app.savingsBalance ?? 0,
+    amount: app.amount,
+    tenure: app.tenure,
+    benchmarkAprPercent: app.benchmarkAprPercent ?? DEFAULT_BENCHMARK_APR_PERCENT,
+  })
+  const appFeatureValues: Record<string, number | string> = {
+    monthly_income_inr: app.income,
+    monthly_expenses_inr: app.expense,
+    existing_monthly_emi_inr: app.debt,
+    existing_loan_count: app.existingLoanCount ?? 0,
+    repayment_history: app.history,
+    late_payments_last_12_months: app.latePaymentsLast12Months ?? 0,
+    previous_default: app.previousDefault ?? 'No',
+    income_stability: app.stability,
+    employment_duration_months: app.employmentDurationMonths ?? 0,
+    savings_balance_inr: app.savingsBalance ?? 0,
+    requested_loan_amount_inr: app.amount,
+    loan_tenure_months: app.tenure,
+    estimated_new_emi_inr: derived.estimatedNewEmiInr,
+    debt_to_income_ratio: derived.debtToIncomeRatio,
+    expense_to_income_ratio: derived.expenseToIncomeRatio,
+    loan_to_annual_income_ratio: derived.loanToAnnualIncomeRatio,
+    savings_to_loan_ratio: derived.savingsToLoanRatio,
+  }
   return <>
-    <Intro eyebrow="Credit Intelligence" title="AI-Powered Credit Risk Analysis" desc="Understand the factors behind credit risk and see how they influence a lending assessment." actions={!isCompleted ? <Field label="Illustrative scenario"><select className={fieldClass} value={risk} onChange={e => setRisk(e.target.value as Risk)}>{Object.keys(scenarios).map(s => <option key={s} value={s}>{s} risk scenario</option>)}</select></Field> : <Badge tone={tone(displayRisk)}>{app.id} · Saved Assessment</Badge>} />
-    {isCompleted ? <Notice kind="info"><strong>Model-based assessment for {app.id}.</strong> Computed from submitted application financials using the trained {saved.model || 'ML'} model. Not a binding credit decision.</Notice>
+    <Intro eyebrow="Three-Class Credit Intelligence" title="AI-Powered Credit Risk Analysis" desc="Evaluate borrower risk across Low, Medium, and High categories using 12 raw pre-decision inputs and 5 server-computed financial ratios." actions={!isCompleted ? <Field label="Illustrative scenario"><select className={fieldClass} value={risk} onChange={e => setRisk(e.target.value as Risk)}>{RISK_CLASSES.map(s => <option key={s} value={s}>{s} risk scenario</option>)}</select></Field> : <div className="flex flex-wrap gap-2"><Badge tone={tone(displayRisk)}>{app.id} · {displayRisk} Risk</Badge>{saved.modelVersion && <Badge tone="slate">{saved.modelVersion}</Badge>}</div>} />
+    {isCompleted ? <Notice kind="info"><strong>Model-based assessment for {app.id}.</strong> {saved.datasetVersion ? `Dataset: ${saved.datasetVersion}. ` : ''}{SYNTHETIC_DISCLAIMER}</Notice>
       : saved ? <Notice kind={saved.status === 'Failed' ? 'error' : 'info'}><strong>AI assessment {saved.status.toLowerCase()} for {app.id}.</strong> {saved.error || 'No model prediction has been recorded yet.'} {onAssess && <button className="ml-2 min-h-11 font-semibold underline" disabled={busy} onClick={() => onAssess(app.id)}>{busy ? 'Assessing…' : 'Retry AI Assessment'}</button>}</Notice>
-      : <Notice><strong>Illustrative data only.</strong> These scenarios are synthetic. No trained model is connected, and this is not a lending decision.</Notice>}
+      : <Notice><strong>Illustrative Demo Mode only.</strong> {SYNTHETIC_DISCLAIMER} Below are example scenarios — no trained model prediction is active.</Notice>}
     <div className="my-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <Metric title="Risk category" value={<span className={displayRisk === 'Low' ? 'text-emerald-800' : displayRisk === 'High' ? 'text-red-800' : 'text-amber-800'}>{displayRisk} Risk</span>} detail={isCompleted ? 'ML model classification' : 'Illustrative classification'} icon="shield" color="amber"/>
-      <Metric title="Default probability" value={`${displayProb}%`} detail={isCompleted ? 'Predicted two-year risk' : 'Sample two-year risk'} icon="activity"/>
-      <Metric title={isCompleted ? 'Active model' : 'Planned model'} value={<span className="text-[20px]">{isCompleted ? (saved.model || 'Scikit-learn') : 'Random Forest'}</span>} detail={isCompleted ? 'FastAPI ML service · Connected' : 'Classifier · Not connected'} icon="layers" color="violet"/>
+      <Metric title="Predicted risk band" value={<span className={displayRisk === 'Low' ? 'text-emerald-800' : displayRisk === 'High' ? 'text-red-800' : 'text-amber-800'}>{displayRisk} Risk</span>} detail={isCompleted ? `Class order: Low, Medium, High` : 'Illustrative Demo Mode'} icon="shield" color="amber"/>
+      <Metric title="High-risk probability" value={`${highRiskPct}%`} detail={`Class confidence: ${confidencePct}`} icon="activity"/>
+      <Metric title={isCompleted ? 'Active model' : 'Dataset version'} value={<span className="text-[18px] break-all">{isCompleted ? (saved.model || 'Scikit-learn') : 'SmartLend Synthetic'}</span>} detail={isCompleted ? `v${saved.modelVersion || '—'} · ${saved.datasetVersion || DATASET_VERSION}` : '10,000 rows · 3 classes · Not connected'} icon="layers" color="violet"/>
       <Metric title={isCompleted ? 'Assessed on' : 'Scenario displayed'} value={<span className="text-[20px]">{dateLabel(isCompleted && saved.assessedAt ? saved.assessedAt : created)}</span>} detail={isCompleted ? `Loan ${app.id}` : 'Demo session timestamp'} icon="clock" color="teal"/>
     </div>
-    <div className="grid items-stretch gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+    <div className="grid items-stretch gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
       <Shap risk={displayRisk} explanations={isCompleted ? saved.explanations : undefined} modelName={isCompleted ? saved.model : undefined} />
-      <Card className="p-5 sm:p-6"><Heading title="Risk Probability" desc="Two-year serious delinquency" /><Gauge risk={displayRisk} probabilityValue={isCompleted ? displayProb : undefined} />{!isCompleted && <div className="mt-3 flex flex-wrap justify-center gap-2">{(Object.keys(scenarios) as Risk[]).map(s => <button key={s} aria-pressed={risk === s} onClick={() => setRisk(s)} className={`min-h-11 rounded-lg border px-3 font-medium ${risk === s ? 'border-blue-200 bg-blue-50 text-blue-800' : 'border-line text-muted hover:bg-slate-50'}`}>{s}</button>)}</div>}<p className="mt-3 text-center text-muted">{isCompleted ? 'Model risk bands · statistical estimate only' : 'Demo risk bands · no calibrated confidence'}</p></Card>
+      <Card className="p-5 sm:p-6">
+        <Heading title="Three-Class Probabilities" desc="High-risk gauge & full class distribution" />
+        <Gauge risk={displayRisk} probabilityValue={isCompleted ? highRiskPct : undefined} labelText={isCompleted ? 'High-risk probability' : 'Illustrative High-risk'} />
+        <ClassProbabilityBars probabilities={classProbs} predictedRisk={displayRisk} illustrative={!isCompleted} />
+        {!isCompleted && <div className="mt-4 flex flex-wrap justify-center gap-2">{RISK_CLASSES.map(s => <button key={s} aria-pressed={risk === s} onClick={() => setRisk(s)} className={`min-h-11 rounded-lg border px-3 font-medium ${risk === s ? 'border-blue-200 bg-blue-50 text-blue-800' : 'border-line text-muted hover:bg-slate-50'}`}>{s}</button>)}</div>}
+      </Card>
     </div>
-    <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
-      <Card className="p-5 sm:p-6"><Heading title="Financial Risk Explanation" aside={<Badge tone={tone(displayRisk)}>{displayRisk} risk{isCompleted ? '' : ' example'}</Badge>} /><p className="mt-3 leading-relaxed text-muted">{isCompleted ? (saved.note || `Top contributing factors above reflect how ${app.id}'s financial and repayment-history features shifted the predicted probability relative to the training baseline.`) : (displayRisk === 'Low' ? 'In this example, no recent missed payments and low revolving utilization align with a lower illustrative risk.' : displayRisk === 'High' ? 'In this example, high credit utilization and repeated missed payments align with a higher illustrative risk.' : 'In this example, higher revolving utilization and a recent missed payment add risk, while monthly income and no 90-day delinquencies offset some of it.') + ' These bars show the intended SHAP display; they are not measured feature effects.'}</p><button onClick={() => go('reports')} className="mt-3 flex min-h-11 items-center gap-2 font-semibold text-brand">View model evaluation <Icon name="arrow" size={16} /></button></Card>
-      <Card className="p-5 sm:p-6"><Heading title="Loan Affordability" desc={`Budget estimate for ${app.id}, separate from model risk.`} /><p className="mt-3 text-2xl font-bold">{money(affordability(app).suggested)}</p><button onClick={() => go('recommendation')} className="mt-2 flex min-h-11 items-center gap-2 font-semibold text-brand">View recommendation <Icon name="arrow" size={16} /></button></Card>
+    <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+      <Card className="p-5 sm:p-6"><Heading title="Financial Risk Explanation" aside={<Badge tone={tone(displayRisk)}>{displayRisk} risk{isCompleted ? '' : ' example'}</Badge>} /><p className="mt-3 leading-relaxed text-muted">{isCompleted ? (saved.note || `Top contributing factors reflect how ${app.id}'s 12 raw inputs and 5 server-computed financial ratios shifted the High-risk probability relative to the training baseline.`) : (displayRisk === 'Low' ? 'In this illustrative example, low loan-to-annual-income ratio, low debt-to-income ratio, and zero recent late payments align with Low risk.' : displayRisk === 'High' ? 'In this illustrative example, high debt-to-income ratio, high loan-to-annual-income ratio, repeated late payments, and a prior default align with High risk.' : 'In this illustrative example, moderate debt burden and a single late payment place the borrower in the Medium risk tier.') + ' These values are illustrative examples and not measured model metrics.'}</p><button onClick={() => go('reports')} className="mt-3 flex min-h-11 items-center gap-2 font-semibold text-brand">View model evaluation & dataset analytics <Icon name="arrow" size={16} /></button></Card>
+      <Card className="p-5 sm:p-6"><Heading title="Loan Affordability" desc={`Budget estimate for ${app.id}, separate from model risk.`} /><p className="mt-3 text-2xl font-bold">{money(affordability(app).suggested)}</p><p className="mt-1 text-xs text-muted">Benchmark EMI ({derived.benchmarkAprPercent}% APR): {money(derived.estimatedNewEmiInr)}/mo</p><button onClick={() => go('recommendation')} className="mt-2 flex min-h-11 items-center gap-2 font-semibold text-brand">View recommendation <Icon name="arrow" size={16} /></button></Card>
     </div>
-    <Card className="mt-5 p-5 sm:p-6"><Heading title="Financial Health Overview" desc={`${isCompleted ? 'Submitted' : 'Synthetic'} application budget · ${app.id}`} /><Bars data={[['Monthly income', app.income], ['Monthly expenses', app.expense], ['Existing monthly debt', app.debt]]} /></Card>
-    <Card className="mt-5 overflow-hidden"><div className="p-5 sm:p-6"><Heading title="Dataset Feature Snapshot" desc="Give Me Some Credit · Eight included inputs from the data dictionary; age and dependents are excluded."/><p className="mt-3 text-muted"><strong className="text-ink">SeriousDlqin2yrs</strong> is the binary target: 1 indicates serious delinquency (90+ days past due or worse) within two years; 0 indicates no such event.</p></div><Table columns={['Dataset feature', isCompleted ? 'Derived model input' : 'Scenario value', 'Definition']} rows={features.map((f, i) => { const matched = isCompleted ? saved.explanations.find(e => e.feature === f.name) : undefined; const val = matched ? (f.name === 'MonthlyIncome' ? money(matched.value) : `${matched.value}${f.unit}`) : (f.name === 'MonthlyIncome' ? money(scenarios[displayRisk].values[i]) : `${scenarios[displayRisk].values[i]}${f.unit}`); return [<code className="break-all text-sm text-blue-800">{f.name}</code>, val, f.note] })}/></Card>
+    <Card className="mt-5 p-5 sm:p-6"><Heading title="Financial Health Overview" desc={`${isCompleted ? 'Submitted' : 'Synthetic'} application budget · ${app.id}`} /><Bars data={[['Monthly income', app.income], ['Monthly expenses', app.expense], ['Existing monthly EMI', app.debt], ['Savings balance', app.savingsBalance ?? 0], ['Estimated new EMI', derived.estimatedNewEmiInr]]} /></Card>
+    <Card className="mt-5 overflow-hidden">
+      <div className="p-5 sm:p-6">
+        <Heading title="Pre-Decision Feature Snapshot (17 Features)" desc="SmartLend Synthetic INR Dataset (10,000 rows, 21 columns) · 12 raw inputs + 5 server-computed financial ratios." />
+        <p className="mt-3 text-muted"><strong className="text-ink">risk_category</strong> is the three-class target ordered consistently as <strong className="text-ink">Low, Medium, High</strong>. Excluded from ML features: <code className="text-xs text-blue-800">application_id</code>, <code className="text-xs text-blue-800">borrower_name</code>, and <code className="text-xs text-blue-800">annual_interest_rate_percent</code> (post-decision pricing — prevents temporal target leakage).</p>
+      </div>
+      <Table
+        columns={['Dataset feature', 'Source', isCompleted ? 'Evaluated value' : 'Scenario / draft value', 'Definition']}
+        rows={features.map(f => {
+          const matched = isCompleted ? saved.explanations.find(e => e.feature === f.name) : undefined
+          const rawVal = matched ? matched.value : (isCompleted ? appFeatureValues[f.name] : scenarios[displayRisk].values[f.name])
+          return [
+            <code className="break-all text-sm text-blue-800">{f.name}</code>,
+            <Badge tone={f.group === 'derived' ? 'blue' : 'slate'}>{f.group === 'derived' ? 'Server-derived' : 'Raw input'}</Badge>,
+            formatFeatureValue(f, rawVal ?? '—'),
+            f.note,
+          ]
+        })}
+      />
+    </Card>
   </>
 }
 function Bars({ data }: { data: [string, number][] }) {
@@ -138,7 +219,7 @@ function Bars({ data }: { data: [string, number][] }) {
 function Recommendation({ app }: { app: Application }) {
   const [details, setDetails] = useState(false)
   const a = affordability(app)
-  return <><Intro title="Your Personalized Loan Recommendation" desc={`Budget-based estimate for ${app.id} · Not a guarantee of approval.`} /><Notice>No model or lender decision is used in this calculation. It applies a synthetic 12% annual interest rate and a demo budget rule.</Notice><div className="my-5 grid gap-4 sm:grid-cols-3"><Metric title="Requested loan" value={money(app.amount)} detail="Synthetic application" icon="file"/><Metric title="Suggested affordable loan" value={money(a.suggested)} detail={a.suggested === app.amount ? 'Within demo budget' : a.suggested ? 'Below requested amount' : 'No affordable amount identified'} icon="target" color="teal"/><Metric title="Suggested tenure" value={`${app.tenure} months`} detail="Uses requested repayment term" icon="clock" color="violet"/></div><div className="grid gap-5 lg:grid-cols-2"><Card className="p-6"><Heading title="Loan Amount Comparison" /><Bars data={[['Requested loan', app.amount], ['Suggested loan', a.suggested]]} /></Card><Card className="p-6"><Heading title="Why This Recommendation?" /><p className="my-4 text-muted">After expenses and debt payments, your illustrative budget has <strong>{money(a.disposable)}</strong> left each month. The estimated monthly installment is <strong>{money(a.installment)}</strong>, or <strong>{a.disposable > 0 ? (a.installment / a.disposable * 100).toFixed(1) + '%' : 'not applicable'}</strong> of disposable income.</p><Button kind="secondary" onClick={() => setDetails(!details)}>{details ? 'Hide Detailed Calculation' : 'View Detailed Calculation'}</Button>{details && <div className="mt-4"><Notice>{money(app.income)} income − {money(app.expense)} expenses − {money(app.debt)} debt = {money(a.disposable)} disposable income. Cap: 36% of positive disposable income ({money(a.maxPayment)}). At 1% monthly interest for {app.tenure} months, the requested loan would cost {money(a.requestedPayment)}/month. The suggested principal is capped at the requested amount and rounded down where needed.</Notice></div>}</Card></div></>
+  return <><Intro title="Your Personalized Loan Recommendation" desc={`Budget-based estimate for ${app.id} · Not a guarantee of approval.`} /><Notice>No model or lender decision is used in this calculation. It applies the fixed {DEFAULT_BENCHMARK_APR_PERCENT}% benchmark annual interest rate and the affordability budget rule (prototype decision support only).</Notice><div className="my-5 grid gap-4 sm:grid-cols-3"><Metric title="Requested loan" value={money(app.amount)} detail="Application principal" icon="file"/><Metric title="Suggested affordable loan" value={money(a.suggested)} detail={a.suggested === app.amount ? 'Within budget rule' : a.suggested ? 'Below requested amount' : 'No affordable amount identified'} icon="target" color="teal"/><Metric title="Suggested tenure" value={`${app.tenure} months`} detail="Uses requested repayment term" icon="clock" color="violet"/></div><div className="grid gap-5 lg:grid-cols-2"><Card className="p-6"><Heading title="Loan Amount Comparison" /><Bars data={[['Requested loan', app.amount], ['Suggested loan', a.suggested]]} /></Card><Card className="p-6"><Heading title="Why This Recommendation?" /><p className="my-4 text-muted">After expenses and existing EMI obligations, the budget has <strong>{money(a.disposable)}</strong> left each month. The estimated monthly installment is <strong>{money(a.installment)}</strong>, or <strong>{a.disposable > 0 ? (a.installment / a.disposable * 100).toFixed(1) + '%' : 'not applicable'}</strong> of disposable income.</p><Button kind="secondary" onClick={() => setDetails(!details)}>{details ? 'Hide Detailed Calculation' : 'View Detailed Calculation'}</Button>{details && <div className="mt-4"><Notice>{money(app.income)} income − {money(app.expense)} expenses − {money(app.debt)} existing EMI = {money(a.disposable)} disposable income. Cap: min(36% of disposable, 40% of income − existing EMI) = {money(a.maxPayment)}. At {DEFAULT_BENCHMARK_APR_PERCENT}% APR ({(DEFAULT_BENCHMARK_APR_PERCENT / 12).toFixed(2)}% monthly) for {app.tenure} months, the requested loan would cost {money(a.requestedPayment)}/month.</Notice></div>}</Card></div></>
 }
 function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -223,17 +304,135 @@ function Auth({ mode, setMode, enter, onSession, users, back }: { mode: string; 
 }
 const groups: { title: string; fields: [keyof Form, string][] }[] = [
   { title: 'Personal demo profile', fields: [['name', 'Full name'], ['email', 'Email'], ['occupation', 'Occupation category'], ['employment', 'Employment type']] },
-  { title: 'Financial information', fields: [['income', 'Monthly income (₹)'], ['expense', 'Monthly expenses (₹)'], ['debt', 'Existing monthly debt (₹)'], ['history', 'Repayment history'], ['stability', 'Income stability']] },
+  { title: 'Financial information', fields: [['income', 'Monthly income (₹)'], ['expense', 'Monthly expenses (₹)'], ['debt', 'Existing monthly EMI (₹)'], ['existingLoanCount', 'Existing loan count'], ['savingsBalance', 'Savings balance (₹)'], ['employmentDurationMonths', 'Employment duration (months)'], ['history', 'Repayment history'], ['latePaymentsLast12Months', 'Late payments (last 12 months)'], ['previousDefault', 'Previous default'], ['stability', 'Income stability']] },
   { title: 'Loan information', fields: [['amount', 'Requested amount (₹)'], ['tenure', 'Tenure (months)'], ['purpose', 'Loan purpose']] },
   { title: 'Supporting documents', fields: [] },
 ]
-function LoanForm({ form, setForm, savedDocs, setDocs, verified, go, save, submit, busy = false }: { form: Form; setForm: (f: Form) => void; savedDocs: string[]; setDocs: (f: string[]) => void; verified: boolean; go: (s: string) => void; save: () => void; submit: () => void; busy?: boolean }) {
+type LoanDocSlot = {
+  category: DocumentCategory
+  label: string
+  status: 'idle' | 'uploading' | 'uploaded' | 'error'
+  progress: number
+  fileName: string
+  error: string
+  record?: DocumentRecord
+}
+const defaultLoanDocSlots: LoanDocSlot[] = [
+  { category: 'Aadhaar Card', label: 'Aadhaar Card (masked copy, PDF/JPG/PNG/WEBP)', status: 'idle', progress: 0, fileName: '', error: '' },
+  { category: 'PAN Card', label: 'PAN Card (masked copy, PDF/JPG/PNG/WEBP)', status: 'idle', progress: 0, fileName: '', error: '' },
+  { category: 'Bank Statement', label: 'Bank Statement (recent months, PDF/JPG/PNG/WEBP)', status: 'idle', progress: 0, fileName: '', error: '' },
+]
+function LoanForm({ form, setForm, savedDocs, setDocs, docSlots, setDocSlots, token, verified, go, save, submit, busy = false }: {
+  form: Form
+  setForm: (f: Form) => void
+  savedDocs: string[]
+  setDocs: (f: string[]) => void
+  docSlots: LoanDocSlot[]
+  setDocSlots: (s: LoanDocSlot[] | ((prev: LoanDocSlot[]) => LoanDocSlot[])) => void
+  token?: string
+  verified: boolean
+  go: (s: string) => void
+  save: () => void
+  submit: (documentIds: string[]) => void
+  busy?: boolean
+}) {
   const [step, setStep] = useState(0)
-  return <><Intro title="Apply for a Loan" desc="Complete this four-step application using synthetic information only."/><div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-4">{groups.map((g, i) => <div key={g.title} aria-current={i === step ? 'step' : undefined} className={`border-t-4 px-2 py-3 font-semibold ${i <= step ? 'border-brand text-brand' : 'border-line text-muted'}`}>{i + 1}. {g.title}</div>)}</div>
+  const hasUploading = docSlots.some(s => s.status === 'uploading')
+  const hasUploadError = docSlots.some(s => s.status === 'error')
+  const uploadedIds = docSlots.filter(s => s.status === 'uploaded' && s.record).map(s => s.record!.documentId)
+
+  async function handleFileSelect(index: number, file?: File) {
+    if (!file) return
+    if (!connected || !token) {
+      const files = [...savedDocs]
+      files[index] = file.name
+      setDocs(files)
+      return
+    }
+    const validationErr = validateClientDocumentFile(file)
+    if (validationErr) {
+      setDocSlots(prev => prev.map((slot, i) => i === index ? { ...slot, status: 'error', progress: 0, fileName: file.name, error: validationErr, record: undefined } : slot))
+      return
+    }
+    setDocSlots(prev => prev.map((slot, i) => i === index ? { ...slot, status: 'uploading', progress: 5, fileName: file.name, error: '', record: undefined } : slot))
+    try {
+      const category = docSlots[index].category
+      const { document } = await uploadDocument(token, file, {
+        documentType: category,
+        onProgress: progress => setDocSlots(prev => prev.map((slot, i) => i === index ? { ...slot, progress } : slot)),
+      })
+      setDocSlots(prev => prev.map((slot, i) => i === index ? { ...slot, status: 'uploaded', progress: 100, error: '', record: document } : slot))
+    } catch (e) {
+      setDocSlots(prev => prev.map((slot, i) => i === index ? { ...slot, status: 'error', progress: 0, error: errorText(e), record: undefined } : slot))
+    }
+  }
+
+  function clearSlot(index: number) {
+    setDocSlots(prev => prev.map((slot, i) => i === index ? { ...slot, status: 'idle', progress: 0, fileName: '', error: '', record: undefined } : slot))
+  }
+
+  const previewRatios = computePreviewRatios({
+    income: form.income,
+    expense: form.expense,
+    debt: form.debt,
+    savingsBalance: form.savingsBalance,
+    amount: form.amount,
+    tenure: form.tenure,
+  })
+  const selectOptions: Partial<Record<keyof Form, readonly string[]>> = {
+    history: REPAYMENT_HISTORY_OPTIONS,
+    stability: INCOME_STABILITY_OPTIONS,
+    previousDefault: PREVIOUS_DEFAULT_OPTIONS,
+  }
+
+  return <><Intro title="Apply for a Loan" desc="Complete this four-step application. Derived financial ratios are computed authoritatively on the server."/><div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-4">{groups.map((g, i) => <div key={g.title} aria-current={i === step ? 'step' : undefined} className={`border-t-4 px-2 py-3 font-semibold ${i <= step ? 'border-brand text-brand' : 'border-line text-muted'}`}>{i + 1}. {g.title}</div>)}</div>
     {!verified && <div className="mb-4"><Notice>Verify a demo identity before submitting. <button className="min-h-11 font-semibold underline" onClick={() => go('identity')}>Go to identity verification</button></Notice></div>}
-    <Card className="p-6"><Heading title={groups[step].title} desc={`Step ${step + 1} of ${groups.length}`} /><form className="mt-5" onSubmit={e => { e.preventDefault(); step < 3 ? setStep(step + 1) : submit() }}><div className="grid gap-4 sm:grid-cols-2">{groups[step].fields.map(([key, label]) => <Field key={key} label={label}><input className={fieldClass} required value={form[key]} type={key === 'email' ? 'email' : typeof form[key] === 'number' ? 'number' : 'text'} min={['amount', 'income', 'tenure'].includes(key) ? 1 : 0} max={key === 'tenure' ? 120 : undefined} onChange={e => setForm({ ...form, [key]: typeof form[key] === 'number' ? Number(e.target.value) : e.target.value })}/></Field>)}
-    {step === 3 && ['Financial supporting document', 'Sample income proof', 'Additional supporting document'].map((label, i) => <Field key={label} label={label}><input className={fieldClass} type="file" onChange={e => { const files = [...savedDocs]; files[i] = e.target.files?.[0]?.name ?? ''; setDocs(files) }}/>{savedDocs[i] && <span className="break-all text-muted">{savedDocs[i]}</span>}</Field>)}</div>
-    {step === 3 && <p className="mt-4 text-muted">{connected ? 'Sample file selections are not stored by the API.' : 'Optional. Only sample filenames are attached here; contents are not uploaded.'}</p>}<div className="mt-6 flex flex-wrap gap-3">{step > 0 && <Button kind="secondary" onClick={() => setStep(step - 1)}>Back</Button>}<Button kind="secondary" onClick={save}>Save Draft</Button><Button type="submit" disabled={busy || (step === 3 && !verified)}>{busy ? 'Saving…' : step < 3 ? 'Continue' : 'Submit Application'}<Icon name="arrow" size={16}/></Button></div></form></Card>
+    <Card className="p-6"><Heading title={groups[step].title} desc={`Step ${step + 1} of ${groups.length}`} /><form className="mt-5" onSubmit={e => { e.preventDefault(); if (step < 3) setStep(step + 1); else if (!hasUploading && !hasUploadError) submit(uploadedIds) }}><div className="grid gap-4 sm:grid-cols-2">{groups[step].fields.map(([key, label]) => {
+      const options = selectOptions[key]
+      if (options) {
+        return <Field key={key} label={label}><select className={fieldClass} required value={String(form[key])} onChange={e => setForm({ ...form, [key]: e.target.value })}>{options.map(opt => <option key={opt} value={opt}>{opt}</option>)}</select></Field>
+      }
+      return <Field key={key} label={label}><input className={fieldClass} required value={form[key]} type={key === 'email' ? 'email' : typeof form[key] === 'number' ? 'number' : 'text'} min={['amount', 'income', 'tenure'].includes(key) ? 1 : 0} max={key === 'tenure' ? 120 : key === 'existingLoanCount' ? 50 : key === 'latePaymentsLast12Months' ? 60 : key === 'employmentDurationMonths' ? 600 : undefined} onChange={e => setForm({ ...form, [key]: typeof form[key] === 'number' ? Number(e.target.value) : e.target.value })}/></Field>
+    })}
+    {step === 1 && <div className="sm:col-span-2 mt-2 rounded-lg border border-blue-200/80 bg-[#edf4ff]/70 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong className="text-sm text-[#23447a]">Live Ratio Preview (recomputed server-side on submit)</strong>
+        <Badge tone="blue">{DEFAULT_BENCHMARK_APR_PERCENT}% Benchmark APR</Badge>
+      </div>
+      <dl className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-5">
+        <div><dt className="text-muted">Est. New EMI</dt><dd className="font-semibold tabular-nums">{money(previewRatios.estimatedNewEmiInr)}</dd></div>
+        <div><dt className="text-muted">Debt / Income</dt><dd className={`font-semibold tabular-nums ${previewRatios.debtToIncomeRatio > 0.6 ? 'text-red-800' : 'text-ink'}`}>{previewRatios.debtToIncomeRatio.toFixed(3)}</dd></div>
+        <div><dt className="text-muted">Expense / Income</dt><dd className="font-semibold tabular-nums">{previewRatios.expenseToIncomeRatio.toFixed(3)}</dd></div>
+        <div><dt className="text-muted">Loan / Annual Inc.</dt><dd className="font-semibold tabular-nums">{previewRatios.loanToAnnualIncomeRatio.toFixed(3)}</dd></div>
+        <div><dt className="text-muted">Savings / Loan</dt><dd className="font-semibold tabular-nums">{previewRatios.savingsToLoanRatio.toFixed(3)}</dd></div>
+      </dl>
+      <p className="mt-2 text-xs text-muted">Client preview only — derived ratios are never transmitted or trusted by the backend API.</p>
+    </div>}
+    {step === 3 && <div className="sm:col-span-2"><Notice>Upload masked sample copies only. Files are encrypted with AES-256-GCM (HKDF per-document key) before Pinata IPFS storage. SHA-256 checks prove file integrity only — not Aadhaar/PAN authenticity or ownership.</Notice></div>}
+    {step === 3 && docSlots.map((slot, i) => <div key={slot.category} className="grid gap-2 rounded-lg border border-line bg-slate-50/50 p-4">
+      <Field label={slot.label}>
+        <input className={fieldClass} type="file" accept={ALLOWED_DOCUMENT_EXTENSIONS.join(',')} disabled={slot.status === 'uploading'} onChange={e => { void handleFileSelect(i, e.target.files?.[0]); e.target.value = '' }}/>
+      </Field>
+      {!connected && savedDocs[i] && <span className="break-all text-xs text-muted">Demo filename selected: {savedDocs[i]} (not uploaded)</span>}
+      {connected && slot.status === 'uploading' && <div className="space-y-1">
+        <div className="flex justify-between text-xs text-muted"><span>Encrypting & uploading {slot.fileName}…</span><span>{slot.progress}%</span></div>
+        <div className="h-2 rounded-full bg-slate-200"><div className="h-full rounded-full bg-brand transition-all" style={{ width: `${slot.progress}%` }}/></div>
+      </div>}
+      {connected && slot.status === 'uploaded' && slot.record && <div className="space-y-1 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Badge tone="green">Encrypted & Pinned to IPFS</Badge>
+          <button type="button" className="font-semibold text-red-700 hover:underline" onClick={() => clearSlot(i)}>Remove attachment</button>
+        </div>
+        <p className="truncate text-ink"><strong>{slot.record.documentName}</strong> ({formatBytes(slot.record.fileSize)})</p>
+        <p className="break-all text-muted">CID: <code className="text-blue-800">{slot.record.ipfsCid}</code></p>
+      </div>}
+      {connected && slot.status === 'error' && <div className="flex flex-wrap items-start justify-between gap-2 text-xs text-red-800">
+        <span>{slot.error}</span>
+        <button type="button" className="font-semibold underline" onClick={() => clearSlot(i)}>Clear</button>
+      </div>}
+    </div>)}</div>
+    {step === 3 && <div className="mt-4"><Notice kind={hasUploadError ? 'error' : 'info'}>{connected ? (hasUploading ? 'Wait for all encrypted document uploads to finish before submitting your application.' : hasUploadError ? 'Resolve or clear failed document uploads before submitting your application.' : `Accepted formats: PDF, JPG/JPEG, PNG, WEBP (max 10 MB each). Only Aadhaar Card, PAN Card, and Bank Statement are accepted. ${uploadedIds.length ? `${uploadedIds.length} document(s) ready to attach.` : 'Uploads are optional.'}`) : 'Demo Mode: Only sample filenames are kept in browser memory; contents are not encrypted or uploaded to IPFS.'}</Notice></div>}
+    <div className="mt-6 flex flex-wrap gap-3">{step > 0 && <Button kind="secondary" onClick={() => setStep(step - 1)}>Back</Button>}<Button kind="secondary" onClick={save}>Save Draft</Button><Button type="submit" disabled={busy || (step === 3 && (!verified || hasUploading || hasUploadError))}>{busy ? 'Saving…' : step < 3 ? 'Continue' : hasUploading ? 'Uploading…' : 'Submit Application'}<Icon name="arrow" size={16}/></Button></div></form></Card>
   </>
 }
 function Applications({ apps, select, fixed }: { apps: Application[]; select: (a: Application) => void; fixed?: Status }) {
@@ -243,15 +442,111 @@ function Applications({ apps, select, fixed }: { apps: Application[]; select: (a
   const rows = apps.filter(a => (fixed ? a.status === fixed : filter === 'All' || a.status === filter) && `${a.id} ${a.name}`.toLowerCase().includes(query.trim().toLowerCase())).sort((a, b) => sort === 'Largest amount' ? b.amount - a.amount : b.date.localeCompare(a.date))
   return <Card className="overflow-hidden"><div className="grid gap-3 p-5 sm:grid-cols-3"><Field label="Search applications"><input type="search" className={fieldClass} placeholder="Name or application ID" value={query} onChange={e => setQuery(e.target.value)}/></Field>{!fixed && <Field label="Status"><select className={fieldClass} value={filter} onChange={e => setFilter(e.target.value)}>{['All', 'Pending', 'Approved', 'Rejected'].map(s => <option key={s}>{s}</option>)}</select></Field>}<Field label="Sort by"><select className={fieldClass} value={sort} onChange={e => setSort(e.target.value)}><option>Newest</option><option>Largest amount</option></select></Field></div><Table columns={['Application ID', 'Borrower', 'Requested', 'Illustrative risk', 'Recommended', 'Date', 'Status', 'Action']} rows={rows.map(a => [<strong>{a.id}</strong>, a.name, money(a.amount), <Badge tone={tone(a.risk ?? '')}>{a.risk ?? 'Not assessed'}</Badge>, money(affordability(a).suggested), dateLabel(a.date), <Badge tone={tone(a.status)}>{a.status}</Badge>, <button className="min-h-11 whitespace-nowrap font-semibold text-brand" onClick={() => select(a)}>View Details</button>])}/></Card>
 }
-function Review({ app, decide, go, onAssess, canDecide = true, busy = false }: { app: Application; decide: (status: Status, reason: string) => void; go: (s: string) => void; onAssess?: (id: string) => void; canDecide?: boolean; busy?: boolean }) {
+function Review({
+  app,
+  decide,
+  go,
+  onAssess,
+  onAssign,
+  lenders = [],
+  canDecide = true,
+  canAssign = false,
+  busy = false,
+}: {
+  app: Application
+  decide: (status: Status, reason: string) => void
+  go: (s: string) => void
+  onAssess?: (id: string) => void
+  onAssign?: (id: string, lenderId: string | null) => void
+  lenders?: { id: string; name: string; email: string }[]
+  canDecide?: boolean
+  canAssign?: boolean
+  busy?: boolean
+}) {
   const [reason, setReason] = useState('')
   const [pending, setPending] = useState<Status | null>(null)
   const [error, setError] = useState(false)
+  const [selectedLender, setSelectedLender] = useState(app.assignedLenderId ?? '')
   const saved = app.riskAssessment
   const hasSavedPrediction = saved?.status === 'Completed' && !!saved.risk
+  const derived = (hasSavedPrediction && saved.derivedMetrics) || app.derivedMetrics || computePreviewRatios({
+    income: app.income,
+    expense: app.expense,
+    debt: app.debt,
+    savingsBalance: app.savingsBalance ?? 0,
+    amount: app.amount,
+    tenure: app.tenure,
+    benchmarkAprPercent: app.benchmarkAprPercent ?? DEFAULT_BENCHMARK_APR_PERCENT,
+  })
   return <><Intro title={`Application Review · ${app.id}`} desc={`${app.name} · Submitted ${dateLabel(app.date)}`} actions={<Badge tone={tone(app.status)}>{app.status}</Badge>}/>
-    <div className="grid gap-5 xl:grid-cols-2"><Card className="p-6"><Heading title="Borrower Demo Profile"/><dl className="mt-4 grid grid-cols-2 gap-4">{[['Name', app.name], ['Email', app.email], ['Employment', `${app.occupation} · ${app.employment}`], ['Identity', app.verified ? 'Demo verified' : 'Not verified'], ['Monthly income', money(app.income)], ['Monthly expenses', money(app.expense)], ['Existing monthly debt', money(app.debt)], ['Repayment history', app.history], ['Requested loan', money(app.amount)], ['Affordable amount', money(affordability(app).suggested)], ['Tenure', `${app.tenure} months`], ['Purpose', app.purpose]].map(([k, v]) => <div className="min-w-0" key={k}><dt className="text-muted">{k}</dt><dd className="mt-1 break-words font-semibold">{v}</dd></div>)}</dl><p className="mt-4 break-words"><strong>Supporting documents:</strong> {app.docs.join(', ') || 'No sample documents attached'}</p></Card>{hasSavedPrediction && saved.risk ? <Shap risk={saved.risk} explanations={saved.explanations} modelName={saved.model} /> : app.risk ? <Shap risk={app.risk}/> : <Card className="p-6"><Heading title="Risk Assessment" desc={saved ? `Assessment status: ${saved.status}. ${saved.error || 'No prediction has been recorded yet.'}` : 'No prediction or SHAP values are available for submitted applications. The model is not connected.'} aside={saved ? <Badge tone={tone(saved.status)}>{saved.status}</Badge> : undefined}/><div className="mt-4 flex flex-wrap gap-3">{onAssess && <Button kind="secondary" disabled={busy} onClick={() => onAssess(app.id)}>{busy ? 'Assessing…' : 'Retry AI Assessment'}</Button>}<button className="min-h-11 font-semibold text-brand" onClick={() => go('assessment')}>Explore illustrative scenarios</button></div></Card>}</div>
-    <Card className="mt-5 p-6"><Heading title="Lender Decision" desc={hasSavedPrediction && saved.risk ? `${saved.risk} risk · ${saved.probabilityPercent ?? 0}% predicted probability (${saved.model || 'ML model'}), statistical estimate only.` : app.risk ? `${app.risk} risk · ${scenarios[app.risk].probability}% illustrative probability, not measured by a model.` : 'Record a simulated decision and explain the reason.'}/>{app.status === 'Pending' ? (canDecide ? <><div className="my-4"><Field label="Decision reason (required)"><textarea value={reason} onChange={e => { setReason(e.target.value); setError(false) }} placeholder="Explain the simulated decision" className={fieldClass}/></Field></div>{error && <Notice kind="error">Enter a decision reason to continue.</Notice>}<div className="mt-3 flex flex-wrap gap-3">{(['Approved', 'Rejected'] as Status[]).map(s => <Button key={s} kind={s === 'Rejected' ? 'danger' : 'primary'} onClick={() => reason.trim() ? setPending(s) : setError(true)}>{s === 'Approved' ? 'Approve Loan' : 'Reject Loan'}</Button>)}</div></> : <div className="mt-4"><Notice>Read-only inspection. Only Lenders can approve or reject loan applications.</Notice></div>) : <div className="mt-4 space-y-3"><p>{app.reason ?? 'Sample decision already recorded.'}</p>{canDecide && app.status === 'Approved' && <Button onClick={() => go('contract')}>Open Smart Contract</Button>}</div>}</Card>
+    <div className="grid gap-5 xl:grid-cols-2"><Card className="p-6"><Heading title="Borrower Financial Profile" aside={saved?.datasetVersion ? <Badge tone="slate">{saved.datasetVersion}</Badge> : undefined}/><dl className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">{[
+      ['Name', app.name],
+      ['Email', app.email],
+      ['Employment', `${app.occupation} · ${app.employment}`],
+      ['Monthly income', money(app.income)],
+      ['Monthly expenses', money(app.expense)],
+      ['Existing monthly EMI', money(app.debt)],
+      ['Existing loan count', String(app.existingLoanCount ?? 0)],
+      ['Savings balance', money(app.savingsBalance ?? 0)],
+      ['Employment duration', `${app.employmentDurationMonths ?? 0} mo`],
+      ['Repayment history', app.history],
+      ['Late payments (12m)', String(app.latePaymentsLast12Months ?? 0)],
+      ['Previous default', app.previousDefault ?? 'No'],
+      ['Income stability', app.stability],
+      ['Requested loan', money(app.amount)],
+      ['Affordable amount', money(affordability(app).suggested)],
+      ['Tenure', `${app.tenure} months`],
+      ['Purpose', app.purpose],
+      ['Identity', app.verified ? 'Demo verified' : 'Not verified'],
+    ].map(([k, v]) => <div className="min-w-0" key={k}><dt className="text-muted">{k}</dt><dd className="mt-1 break-words font-semibold">{v}</dd></div>)}</dl>
+    <div className="mt-4 rounded-lg border border-line bg-slate-50/70 p-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-muted">
+        <span>Server-Computed Derived Financial Ratios</span>
+        <span>Benchmark APR: {derived.benchmarkAprPercent}%</span>
+      </div>
+      <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+        <div><dt className="text-muted">Est. New EMI</dt><dd className="font-semibold tabular-nums">{money(derived.estimatedNewEmiInr)}</dd></div>
+        <div><dt className="text-muted">DTI Ratio</dt><dd className="font-semibold tabular-nums">{derived.debtToIncomeRatio.toFixed(3)}</dd></div>
+        <div><dt className="text-muted">Expense / Inc.</dt><dd className="font-semibold tabular-nums">{derived.expenseToIncomeRatio.toFixed(3)}</dd></div>
+        <div><dt className="text-muted">Loan / Ann. Inc.</dt><dd className="font-semibold tabular-nums">{derived.loanToAnnualIncomeRatio.toFixed(3)}</dd></div>
+        <div><dt className="text-muted">Savings / Loan</dt><dd className="font-semibold tabular-nums">{derived.savingsToLoanRatio.toFixed(3)}</dd></div>
+      </dl>
+    </div>
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3"><p className="break-words"><strong>Supporting documents:</strong> {app.docs.length ? `${app.docs.length} attached (${app.docs.slice(0, 3).join(', ')}${app.docs.length > 3 ? '…' : ''})` : 'No documents attached'}</p>{connected && app.docs.length > 0 && <button className="min-h-11 font-semibold text-brand" onClick={() => go('documents')}>Inspect IPFS Documents</button>}</div></Card>
+    {hasSavedPrediction && saved.risk ? <div className="grid gap-5">
+      <Card className="p-6">
+        <Heading title="Saved 3-Class Risk Prediction" desc={`Model: ${saved.model || 'ML model'}${saved.modelVersion ? ` (${saved.modelVersion})` : ''}`} aside={<Badge tone={tone(saved.risk)}>{saved.risk} Risk</Badge>} />
+        {saved.classProbabilities && <ClassProbabilityBars probabilities={saved.classProbabilities} predictedRisk={saved.risk} />}
+      </Card>
+      <Shap risk={saved.risk} explanations={saved.explanations} modelName={saved.model} />
+    </div> : app.risk ? <div className="grid gap-5">
+      <Card className="p-6">
+        <Heading title="Illustrative Risk Scenario (Demo)" aside={<Badge tone={tone(app.risk)}>{app.risk} Risk</Badge>} />
+        <ClassProbabilityBars probabilities={scenarios[app.risk].classProbabilities} predictedRisk={app.risk} illustrative />
+      </Card>
+      <Shap risk={app.risk}/>
+    </div> : <Card className="p-6"><Heading title="Risk Assessment" desc={saved ? `Assessment status: ${saved.status}. ${saved.error || 'No prediction has been recorded yet.'}` : 'No prediction is available for this application yet. The AI model service is not connected.'} aside={saved ? <Badge tone={tone(saved.status)}>{saved.status}</Badge> : undefined}/><div className="mt-4 flex flex-wrap gap-3">{onAssess && <Button kind="secondary" disabled={busy} onClick={() => onAssess(app.id)}>{busy ? 'Assessing…' : 'Retry AI Assessment'}</Button>}<button className="min-h-11 font-semibold text-brand" onClick={() => go('assessment')}>Explore illustrative scenarios</button></div></Card>}</div>
+    {canAssign && onAssign && <Card className="mt-5 p-6">
+      <Heading
+        title="Assigned Lender"
+        desc="Only the assigned Lender can access this loan and its attached documents. Unassigned loans remain hidden from arbitrary Lenders."
+        aside={<Badge tone={app.assignedLenderId ? 'green' : 'amber'}>{app.assignedLenderId ? 'Assigned' : 'Unassigned'}</Badge>}
+      />
+      <div className="mt-4 flex flex-wrap items-end gap-3">
+        <div className="min-w-[240px] flex-1">
+          <Field label="Select active Lender">
+            <select className={fieldClass} value={selectedLender} onChange={e => setSelectedLender(e.target.value)}>
+              <option value="">Unassigned (hidden from Lenders)</option>
+              {lenders.map(l => <option key={l.id} value={l.id}>{l.name} ({l.email})</option>)}
+            </select>
+          </Field>
+        </div>
+        <Button disabled={busy} onClick={() => onAssign(app.id, selectedLender || null)}>
+          {busy ? 'Saving…' : 'Save Assignment'}
+        </Button>
+      </div>
+    </Card>}
+    <Card className="mt-5 p-6"><Heading title="Lender Decision" desc={hasSavedPrediction && saved.risk ? `${saved.risk} risk · ${saved.highRiskProbability != null ? (saved.highRiskProbability * 100).toFixed(1) : (saved.probabilityPercent ?? 0)}% High-risk probability (${saved.model || 'ML model'}). Synthetic prototype estimate only.` : app.risk ? `${app.risk} risk · ${scenarios[app.risk].highRiskPercent}% illustrative High-risk share, not measured by a model.` : 'Record a simulated decision and explain the reason.'}/>{app.status === 'Pending' ? (canDecide ? <><div className="my-4"><Field label="Decision reason (required)"><textarea value={reason} onChange={e => { setReason(e.target.value); setError(false) }} placeholder="Explain the simulated decision" className={fieldClass}/></Field></div>{error && <Notice kind="error">Enter a decision reason to continue.</Notice>}<div className="mt-3 flex flex-wrap gap-3">{(['Approved', 'Rejected'] as Status[]).map(s => <Button key={s} kind={s === 'Rejected' ? 'danger' : 'primary'} onClick={() => reason.trim() ? setPending(s) : setError(true)}>{s === 'Approved' ? 'Approve Loan' : 'Reject Loan'}</Button>)}</div></> : <div className="mt-4"><Notice>Read-only inspection. Only the assigned Lender can approve or reject loan applications.</Notice></div>) : <div className="mt-4 space-y-3"><p>{app.reason ?? 'Sample decision already recorded.'}</p>{canDecide && app.status === 'Approved' && <Button onClick={() => go('contract')}>Open Smart Contract</Button>}</div>}</Card>
     {pending && <Modal title={`Confirm ${pending === 'Approved' ? 'approval' : 'rejection'}`} close={() => setPending(null)}><p className="mb-5 break-words text-muted">Decision for {app.id}: {reason}</p><div className="flex flex-wrap gap-3"><Button kind="secondary" onClick={() => setPending(null)}>Cancel</Button><Button disabled={busy} onClick={() => { decide(pending, reason.trim()); setPending(null) }}>Confirm decision</Button></div></Modal>}
   </>
 }
@@ -608,35 +903,634 @@ function Ledger({
     <Card className="overflow-hidden"><div className="p-5"><Heading title="Transaction History"/></div><Table columns={['Transaction ID', 'Loan ID', 'Event type', 'Timestamp', 'Previous hash', 'Current hash', 'Verification', 'Action']} rows={events.map((e, i) => [`#${e.id}`, e.loan, e.action, stamp(e.date), <code>{e.prev}</code>, <code>{e.hash}</code>, integrity(events, i).valid ? <Badge tone="green">Intact</Badge> : <Badge tone="red">Modified</Badge>, <button className="min-h-11 font-semibold text-brand" onClick={() => { setFocus(i); setMessage('') }}>Verify Record</button>]).reverse()}/></Card>
   </>
 }
-type DemoDoc = { id: string; name: string; type: string; size: number; date: string; hash: string; bytes: string; file?: File }
-const firstBytes = 'SmartLend demo agreement for SL-1038. No actual lending or legal terms.'
-const initialDoc: DemoDoc = { id: `demo-cid-${demoHash(firstBytes).slice(2)}`, name: 'Demo Loan Agreement.txt', type: 'Loan agreement · text/plain', size: new Blob([firstBytes]).size, date: dateAt(-14), hash: demoHash(firstBytes), bytes: firstBytes }
-function Documents({ docs, setDocs }: { docs: DemoDoc[]; setDocs: (docs: DemoDoc[]) => void }) {
-  const [file, setFile] = useState<File>()
-  const [kind, setKind] = useState('Loan agreement')
-  const [result, setResult] = useState<{ ok: boolean; text: string; download?: DemoDoc }>()
-  const [busy, setBusy] = useState(false)
-  const [fail, setFail] = useState(false)
-  const [integrities, setIntegrities] = useState<Record<string, boolean>>({})
-  async function upload() {
-    if (!file) return
-    if (file.size > 5_000_000) { setResult({ ok: false, text: 'Choose a synthetic file smaller than 5 MB.' }); return }
-    setBusy(true)
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return `${Math.max(0.1, bytes / 1024).toFixed(1)} KB`
+}
+type DemoDoc = { id: string; name: string; category: DocumentCategory; type: string; size: number; date: string; hash: string; bytes: string; file?: File; lastVerified?: string }
+const firstBytes = '%PDF-1.4\n% SmartLend synthetic bank statement sample. Not a real statement.\n%%EOF\n'
+const initialDoc: DemoDoc = {
+  id: `demo-cid-${demoHash(firstBytes).slice(2)}`,
+  name: 'Demo Bank Statement.pdf',
+  category: 'Bank Statement',
+  type: 'Bank Statement · application/pdf',
+  size: new Blob([firstBytes]).size,
+  date: dateAt(-14),
+  hash: demoHash(firstBytes),
+  bytes: firstBytes,
+}
+
+function Documents({
+  docs,
+  setDocs,
+  role,
+  token,
+  apps,
+  onDocsCountChange,
+  onApiError,
+}: {
+  docs: DemoDoc[]
+  setDocs: (docs: DemoDoc[]) => void
+  role: Role
+  token?: string
+  apps: Application[]
+  onDocsCountChange?: (count: number) => void
+  onApiError?: (e: unknown) => void
+}) {
+  // Demo mode state
+  const [demoFile, setDemoFile] = useState<File | null>(null)
+  const [demoPreviewUrl, setDemoPreviewUrl] = useState<string | null>(null)
+  const [demoKind, setDemoKind] = useState<DocumentCategory>('Aadhaar Card')
+  const [demoResult, setDemoResult] = useState<{ ok: boolean; text: string; download?: DemoDoc }>()
+  const [demoBusy, setDemoBusy] = useState(false)
+  const [demoFail, setDemoFail] = useState(false)
+  const [demoIntegrities, setDemoIntegrities] = useState<Record<string, { ok: boolean; at: string }>>({})
+
+  // Live Pinata IPFS mode state
+  const [storageStatus, setStorageStatus] = useState<DocumentStorageStatus | null>(null)
+  const [records, setRecords] = useState<DocumentRecord[]>([])
+  const [loadingDocs, setLoadingDocs] = useState(false)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [selectedPreviewUrl, setSelectedPreviewUrl] = useState<string | null>(null)
+  const [category, setCategory] = useState<DocumentCategory>('Aadhaar Card')
+  const [linkLoanId, setLinkLoanId] = useState('')
+  const [uploadProgress, setUploadProgress] = useState(0)
+  const [uploading, setUploading] = useState(false)
+  const [uploadError, setUploadError] = useState('')
+  const [actionNotice, setActionNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const [filterCategory, setFilterCategory] = useState('')
+  const [filterStatus, setFilterStatus] = useState('')
+  const [includeArchived, setIncludeArchived] = useState(false)
+  const [selectedMeta, setSelectedMeta] = useState<DocumentRecord | null>(null)
+  const [verifyReport, setVerifyReport] = useState<DocumentVerificationResult | null>(null)
+  const [workingId, setWorkingId] = useState<string | null>(null)
+  const [archiveTarget, setArchiveTarget] = useState<DocumentRecord | null>(null)
+  const [archiveReason, setArchiveReason] = useState('')
+  const [unpinRequested, setUnpinRequested] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const canUpload = role === 'Borrower' || role === 'Admin'
+  const canDownload = role !== 'Auditor'
+  const canArchive = role === 'Borrower' || role === 'Admin'
+
+  // Manage local preview object URLs safely and avoid memory leaks
+  useEffect(() => {
+    if (!selectedFile || !selectedFile.type.startsWith('image/')) {
+      setSelectedPreviewUrl(null)
+      return
+    }
+    const url = URL.createObjectURL(selectedFile)
+    setSelectedPreviewUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [selectedFile])
+
+  useEffect(() => {
+    if (!demoFile || !demoFile.type.startsWith('image/')) {
+      setDemoPreviewUrl(null)
+      return
+    }
+    const url = URL.createObjectURL(demoFile)
+    setDemoPreviewUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [demoFile])
+
+  async function refreshLiveDocs() {
+    if (!connected || !token) return
+    setLoadingDocs(true)
     try {
-      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()), b => String.fromCharCode(b)).join('')
+      const [statusData, listData] = await Promise.all([
+        getDocumentStorageStatus(token),
+        listDocuments(token, {
+          documentType: filterCategory || undefined,
+          verificationStatus: filterStatus || undefined,
+          includeArchived: role === 'Admin' && includeArchived,
+        }),
+      ])
+      setStorageStatus(statusData)
+      setRecords(listData.documents)
+      onDocsCountChange?.(listData.documents.filter(d => !d.archived).length)
+    } catch (e) {
+      onApiError?.(e)
+      setActionNotice({ ok: false, text: errorText(e) })
+    } finally {
+      setLoadingDocs(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!connected || !token) return
+    void refreshLiveDocs()
+  }, [token, filterCategory, filterStatus, includeArchived])
+
+  async function copyText(label: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      setActionNotice({ ok: true, text: `${label} copied to clipboard.` })
+    } catch {
+      setActionNotice({ ok: false, text: `Could not copy ${label}. Select and copy it manually.` })
+    }
+  }
+
+  async function handleLiveUpload() {
+    if (!token || !selectedFile) return
+    const validationErr = validateClientDocumentFile(selectedFile)
+    if (validationErr) { setUploadError(validationErr); return }
+    setUploading(true); setUploadError(''); setActionNotice(null); setUploadProgress(5)
+    try {
+      const { document } = await uploadDocument(token, selectedFile, {
+        documentType: category,
+        loanId: linkLoanId || undefined,
+        onProgress: p => setUploadProgress(p),
+      })
+      setSelectedFile(null)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      setLinkLoanId('')
+      setActionNotice({
+        ok: true,
+        text: `${document.documentType} encrypted with AES-256-GCM (HKDF derived key) and pinned to IPFS via Pinata. CID: ${document.ipfsCid}`,
+      })
+      await refreshLiveDocs()
+    } catch (e) {
+      setUploadError(errorText(e))
+      setUploadProgress(0)
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function handleLiveDownload(doc: DocumentRecord) {
+    if (!token) return
+    setWorkingId(doc.documentId); setActionNotice(null)
+    try {
+      const { blob, fileName, cid } = await downloadDocument(token, doc.documentId, doc.documentName)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = fileName
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setActionNotice({ ok: true, text: `Retrieved and decrypted ${fileName} from IPFS (${shortHash(cid, 12, 8)}). File integrity matched.` })
+    } catch (e) {
+      setActionNotice({ ok: false, text: errorText(e) })
+    } finally {
+      setWorkingId(null)
+    }
+  }
+
+  async function handleLiveVerify(doc: DocumentRecord) {
+    if (!token) return
+    setWorkingId(doc.documentId); setActionNotice(null)
+    try {
+      const report = await verifyDocument(token, doc.documentId)
+      setVerifyReport(report)
+      setActionNotice({ ok: report.valid, text: report.message })
+      await refreshLiveDocs()
+    } catch (e) {
+      setActionNotice({ ok: false, text: errorText(e) })
+    } finally {
+      setWorkingId(null)
+    }
+  }
+
+  async function handleConfirmArchive() {
+    if (!token || !archiveTarget) return
+    setWorkingId(archiveTarget.documentId); setActionNotice(null)
+    try {
+      const res = await archiveDocument(token, archiveTarget.documentId, {
+        reason: archiveReason.trim() || undefined,
+        unpin: role === 'Admin' && unpinRequested && !archiveTarget.loanId,
+      })
+      setArchiveTarget(null)
+      setArchiveReason('')
+      setUnpinRequested(false)
+      setActionNotice({ ok: true, text: res.message })
+      await refreshLiveDocs()
+    } catch (e) {
+      setActionNotice({ ok: false, text: errorText(e) })
+    } finally {
+      setWorkingId(null)
+    }
+  }
+
+  // Demo mode handlers
+  async function demoUpload() {
+    if (!demoFile) return
+    const validationErr = validateClientDocumentFile(demoFile)
+    if (validationErr) { setDemoResult({ ok: false, text: validationErr }); return }
+    setDemoBusy(true)
+    try {
+      const bytes = Array.from(new Uint8Array(await demoFile.arrayBuffer()), b => String.fromCharCode(b)).join('')
       const hash = demoHash(bytes)
       const id = `demo-cid-${hash.slice(2)}`
-      if (!docs.some(d => d.id === id)) setDocs([...docs, { id, hash, bytes, file, type: `${kind} · ${file.type || 'Unknown format'}`, name: file.name, size: file.size, date: dateAt() }])
-      setResult({ ok: true, text: `Stored in this browser session. Demo content identifier: ${id}` })
-    } catch { setResult({ ok: false, text: 'Unable to read the selected sample file.' }) } finally { setBusy(false) }
+      if (!docs.some(d => d.id === id)) {
+        setDocs([...docs, { id, hash, bytes, file: demoFile, category: demoKind, type: `${demoKind} · ${demoFile.type || 'file'}`, name: demoFile.name, size: demoFile.size, date: dateAt() }])
+      }
+      setDemoFile(null)
+      setDemoResult({ ok: true, text: `${demoKind} stored in browser memory only (not encrypted or uploaded to IPFS). Simulated ID: ${id}` })
+    } catch { setDemoResult({ ok: false, text: 'Unable to read the selected sample file.' }) } finally { setDemoBusy(false) }
   }
-  function download(d: DemoDoc) {
-    const url = URL.createObjectURL(d.file ?? new Blob([d.bytes], { type: 'text/plain' }))
+  function demoDownload(d: DemoDoc) {
+    const url = URL.createObjectURL(d.file ?? new Blob([d.bytes], { type: 'application/pdf' }))
     const a = document.createElement('a'); a.href = url; a.download = d.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
-  return <><Intro title="IPFS Document Management" desc="Preview content-addressed storage with sample files. No IPFS node is connected."/><Notice>Do not choose real documents. This prototype keeps files in memory for this session only.</Notice><Card className="my-5 p-5"><Heading title="Upload a Demo Document"/><div className="mt-4 grid gap-4 sm:grid-cols-2"><Field label="Document category"><select className={fieldClass} value={kind} onChange={e => setKind(e.target.value)}><option>Loan agreement</option><option>Supporting document</option></select></Field><Field label="Select sample file"><input type="file" className={fieldClass} onChange={e => setFile(e.target.files?.[0])}/></Field></div><div className="mt-4 flex flex-wrap items-center gap-4"><Button disabled={!file || busy} onClick={upload}><Icon name="upload" size={16}/>{busy ? 'Reading sample file…' : 'Upload to IPFS (Demo)'}</Button><label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={fail} onChange={e => setFail(e.target.checked)}/> Simulate retrieval or integrity failure</label></div></Card>
-    {result && <div className="mb-5"><Notice kind={result.ok ? 'success' : 'error'}>{result.text}{result.download && <button className="ml-2 min-h-11 font-semibold underline" onClick={() => download(result.download!)}>Download sample</button>}</Notice></div>}
-    <Card className="overflow-hidden"><Table columns={['Document', 'Type and size', 'Uploaded', 'Demo CID', 'Verification', 'Actions']} rows={docs.map(d => [<strong className="break-words">{d.name}</strong>, `${d.type} · ${Math.max(.1, d.size / 1024).toFixed(1)} KB`, stamp(d.date), <code>{d.id}</code>, integrities[d.id] === undefined ? <Badge tone="slate">Not checked</Badge> : <Badge tone={integrities[d.id] ? 'green' : 'red'}>{integrities[d.id] ? 'Verified' : 'Failed'}</Badge>, <div className="grid min-w-36"><button className="min-h-11 text-left font-semibold text-brand" onClick={() => setResult(fail ? { ok: false, text: `Simulated retrieval failure for ${d.id}.` } : { ok: true, text: `Retrieved ${d.name} from session memory.`, download: d })}>Retrieve Document</button><button className="min-h-11 text-left font-semibold text-brand" onClick={() => { const readHash = demoHash(d.bytes + (fail ? ' simulated change' : '')); setIntegrities({ ...integrities, [d.id]: d.hash === readHash }); setResult({ ok: d.hash === readHash, text: `Original hash: ${d.hash} · Retrieved hash: ${readHash} · ${d.hash === readHash ? 'Integrity verified' : 'Verification failed'}.` }) }}>Verify Document Integrity</button></div>])}/></Card>
+
+  if (!connected) {
+    const demoVerifiedCount = docs.filter(d => demoIntegrities[d.id]?.ok === true).length
+    const demoFailedCount = docs.filter(d => demoIntegrities[d.id]?.ok === false).length
+    return <>
+      <Intro title="Document Verification (IPFS)" desc="Simplified to three document types only: Aadhaar Card, PAN Card, and Bank Statement. Demo Mode uses browser memory only."/>
+      <Notice><strong>Demo Mode & Integrity Notice.</strong> Do not upload real unmasked Aadhaar or PAN documents. No Pinata backend is connected — IDs prefixed with <code>demo-cid-</code> are simulated. SHA-256 checks prove file integrity only, never government ID authenticity or borrower ownership.</Notice>
+      <div className="my-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Metric title="Session documents" value={docs.length} detail="Local demo memory only" icon="folder"/>
+        <Metric title="Allowed types" value="3" detail="Aadhaar, PAN, Bank Statement" icon="file" color="violet"/>
+        <Metric title="Integrity verified (demo)" value={demoVerifiedCount} detail="File hash checks passed" icon="check" color="teal"/>
+        <Metric title="Failed checks" value={demoFailedCount} detail="Simulated tamper detections" icon="info" color="amber"/>
+      </div>
+      <div className="my-5 grid gap-4 md:grid-cols-3">
+        {DOCUMENT_CATEGORIES.map(docType => {
+          const latest = docs.find(d => d.category === docType)
+          const check = latest ? demoIntegrities[latest.id] : undefined
+          return (
+            <Card key={docType} className="p-5">
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="font-bold text-ink">{docType}</h3>
+                <Badge tone={!latest ? 'slate' : check ? (check.ok ? 'green' : 'red') : 'amber'}>
+                  {!latest ? 'Not uploaded' : check ? (check.ok ? 'Integrity verified' : 'Failed') : 'Pending check'}
+                </Badge>
+              </div>
+              {latest ? (
+                <dl className="mt-3 space-y-1.5 text-xs">
+                  <div className="flex justify-between gap-2"><dt className="text-muted">Upload date</dt><dd className="font-medium">{stamp(latest.date)}</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-muted">Simulated CID</dt><dd><code className="text-slate-700">{shortHash(latest.id, 12, 6)}</code></dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-muted">Encryption</dt><dd className="font-medium">Demo (not encrypted)</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-muted">Last check</dt><dd className="font-medium">{check ? stamp(check.at) : 'Not checked'}</dd></div>
+                </dl>
+              ) : (
+                <p className="mt-3 text-xs text-muted">Upload a masked synthetic {docType.toLowerCase()} sample below.</p>
+              )}
+            </Card>
+          )
+        })}
+      </div>
+      <Card className="my-5 p-5">
+        <Heading title="Upload a Demo Document" desc="Accepted: PDF, JPG/JPEG, PNG, WEBP (max 10 MB). Stored in browser memory only."/>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <Field label="Document type">
+            <select className={fieldClass} value={demoKind} onChange={e => setDemoKind(e.target.value as DocumentCategory)}>
+              {DOCUMENT_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </Field>
+          <Field label="Select file">
+            <input type="file" accept={ALLOWED_DOCUMENT_EXTENSIONS.join(',')} className={fieldClass} onChange={e => {
+              const f = e.target.files?.[0] ?? null
+              if (f) {
+                const err = validateClientDocumentFile(f)
+                if (err) { setDemoResult({ ok: false, text: err }); setDemoFile(null); return }
+              }
+              setDemoFile(f)
+            }}/>
+          </Field>
+        </div>
+        {demoFile && (
+          <div className="mt-4 flex flex-wrap items-center gap-4 rounded-lg border border-line bg-slate-50/70 p-3">
+            {demoPreviewUrl ? <img src={demoPreviewUrl} alt="Selected sample preview" className="h-20 w-28 rounded border border-line object-cover"/> : <div className="grid h-20 w-28 place-items-center rounded border border-line bg-white text-xs font-semibold text-muted">PDF File</div>}
+            <div className="text-sm"><strong className="text-ink">{demoFile.name}</strong><p className="text-muted">{formatBytes(demoFile.size)} · {demoKind}</p></div>
+          </div>
+        )}
+        <div className="mt-4 flex flex-wrap items-center gap-4"><Button disabled={!demoFile || demoBusy} onClick={() => void demoUpload()}><Icon name="upload" size={16}/>{demoBusy ? 'Reading sample…' : 'Store in Demo Session'}</Button><label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={demoFail} onChange={e => setDemoFail(e.target.checked)}/> Simulate retrieval or integrity failure</label></div>
+      </Card>
+      {demoResult && <div className="mb-5"><Notice kind={demoResult.ok ? 'success' : 'error'}>{demoResult.text}{demoResult.download && <button className="ml-2 min-h-11 font-semibold underline" onClick={() => demoDownload(demoResult.download!)}>Download sample</button>}</Notice></div>}
+      <Card className="overflow-hidden"><Table columns={['Document Type', 'File Name & Size', 'Uploaded', 'Simulated ID', 'Integrity Check', 'Actions']} rows={docs.map(d => [<strong>{d.category}</strong>, `${d.name} · ${formatBytes(d.size)}`, stamp(d.date), <code className="text-xs text-slate-600">{shortHash(d.id, 12, 6)}</code>, demoIntegrities[d.id] === undefined ? <Badge tone="slate">Not checked</Badge> : <Badge tone={demoIntegrities[d.id].ok ? 'green' : 'red'}>{demoIntegrities[d.id].ok ? 'Integrity verified (demo)' : 'Failed'}</Badge>, <div className="grid min-w-36"><button className="min-h-11 text-left font-semibold text-brand" onClick={() => setDemoResult(demoFail ? { ok: false, text: `Simulated retrieval failure for ${d.id}.` } : { ok: true, text: `Retrieved ${d.name} from session memory.`, download: d })}>Retrieve Document</button><button className="min-h-11 text-left font-semibold text-brand" onClick={() => { const readHash = demoHash(d.bytes + (demoFail ? ' simulated change' : '')); const ok = d.hash === readHash; setDemoIntegrities({ ...demoIntegrities, [d.id]: { ok, at: dateAt() } }); setDemoResult({ ok, text: `Original hash: ${d.hash} · Retrieved hash: ${readHash} · ${ok ? 'File integrity matched (does not validate ID authenticity).' : 'Integrity check failed'}` }) }}>Verify Integrity</button></div>])}/></Card>
+    </>
+  }
+
+  const totalDocs = records.length
+  const pinnedDocs = records.filter(d => Boolean(d.ipfsCid) && !d.archived).length
+  const verifiedDocs = records.filter(d => d.verificationStatus === 'Verified').length
+  const failedDocs = records.filter(d => d.verificationStatus === 'Failed').length
+
+  return <>
+    <Intro
+      title="Document Verification & IPFS Storage"
+      desc="Upload and manage only Aadhaar Card, PAN Card, and Bank Statement documents. Files are encrypted with AES-256-GCM (HKDF per-document key) before pinning to Pinata IPFS."
+      actions={<Button kind="secondary" disabled={loadingDocs} onClick={() => void refreshLiveDocs()}>{loadingDocs ? 'Refreshing…' : 'Refresh Documents'}</Button>}
+    />
+
+    <div className="mb-5">
+      <Notice>
+        <strong>Integrity vs. Identity Authenticity:</strong> SHA-256 verification confirms that the encrypted file stored on IPFS was retrieved unchanged. It does <strong>not</strong> verify that an Aadhaar or PAN card is government-authentic or belongs to the borrower. Do not upload unmasked real ID numbers; full Aadhaar/PAN numbers are never extracted or recorded in tables or audit logs.
+      </Notice>
+    </div>
+
+    {storageStatus && !storageStatus.storageReady && (
+      <div className="mb-5">
+        <Notice kind="error">
+          <strong>Pinata IPFS configuration incomplete on backend.</strong>{' '}
+          {!storageStatus.pinataConfigured ? 'Set PINATA_JWT in the backend environment. ' : ''}
+          {!storageStatus.encryptionConfigured ? 'Set a valid 32-byte DOCUMENT_ENCRYPTION_KEY in the backend environment. ' : ''}
+          New uploads and decryption require both server-side settings.
+        </Notice>
+      </div>
+    )}
+
+    <div className="my-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <Metric title="Total documents" value={totalDocs} detail={role === 'Borrower' ? 'Your accessible records' : 'Authorized workspace view'} icon="folder"/>
+      <Metric title="Pinned on IPFS" value={pinnedDocs} detail="AES-256-GCM · HKDF key" icon="chain" color="violet"/>
+      <Metric title="Integrity verified" value={verifiedDocs} detail="SHA-256 & GCM auth tag passed" icon="check" color="teal"/>
+      <Metric title="Failed checks" value={failedDocs} detail="Hash mismatch or gateway error" icon="info" color="amber"/>
+    </div>
+
+    {/* Separate Verification Cards for Aadhaar Card, PAN Card, and Bank Statement */}
+    <div className="my-5 grid gap-4 md:grid-cols-3">
+      {DOCUMENT_CATEGORIES.map(docType => {
+        const latest = records.find(r => r.documentType === docType && !r.archived)
+        const statusTone = !latest ? 'slate' : latest.verificationStatus === 'Verified' ? 'green' : latest.verificationStatus === 'Failed' ? 'red' : 'amber'
+        const statusLabel = !latest ? 'Not uploaded' : latest.verificationStatus === 'Verified' ? 'Integrity verified' : latest.verificationStatus === 'Failed' ? 'Integrity failed' : 'Pending check'
+        return (
+          <Card key={docType} className="p-5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-ink">{docType}</h3>
+                <p className="text-xs text-muted">{docType === 'Bank Statement' ? 'Financial proof' : 'Identity document (integrity check only)'}</p>
+              </div>
+              <Badge tone={statusTone}>{statusLabel}</Badge>
+            </div>
+            {latest ? (
+              <dl className="mt-4 space-y-2 text-xs">
+                <div className="flex justify-between gap-2"><dt className="text-muted">Upload date</dt><dd className="font-semibold text-ink">{stamp(latest.uploadedAt)}</dd></div>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted">IPFS CID</dt>
+                  <dd className="flex items-center gap-1.5">
+                    <code className="text-blue-800">{shortHash(latest.ipfsCid, 8, 5)}</code>
+                    <button type="button" className="font-semibold text-brand hover:underline" onClick={() => void copyText('IPFS CID', latest.ipfsCid)}>Copy</button>
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2"><dt className="text-muted">Encryption</dt><dd className="font-semibold text-emerald-800">{latest.encryptionAlgorithm.toUpperCase()} · HKDF</dd></div>
+                <div className="flex justify-between gap-2"><dt className="text-muted">Last verified</dt><dd className="font-semibold text-ink">{latest.lastVerifiedAt ? stamp(latest.lastVerifiedAt) : 'Not checked yet'}</dd></div>
+                <div className="flex flex-wrap gap-3 pt-2">
+                  <button type="button" className="font-semibold text-brand hover:underline" onClick={() => setSelectedMeta(latest)}>Metadata</button>
+                  <button type="button" disabled={workingId === latest.documentId} className="font-semibold text-brand hover:underline disabled:opacity-50" onClick={() => void handleLiveVerify(latest)}>
+                    {workingId === latest.documentId ? 'Verifying…' : 'Verify Integrity'}
+                  </button>
+                  {canDownload && (
+                    <button type="button" disabled={workingId === latest.documentId} className="font-semibold text-brand hover:underline disabled:opacity-50" onClick={() => void handleLiveDownload(latest)}>
+                      Download
+                    </button>
+                  )}
+                </div>
+              </dl>
+            ) : (
+              <div className="mt-4 space-y-2 text-xs text-muted">
+                <p>No active {docType.toLowerCase()} uploaded.</p>
+                {canUpload && (
+                  <button type="button" className="font-semibold text-brand hover:underline" onClick={() => { setCategory(docType); fileInputRef.current?.focus() }}>
+                    Upload {docType} →
+                  </button>
+                )}
+              </div>
+            )}
+          </Card>
+        )
+      })}
+    </div>
+
+    {canUpload ? (
+      <Card className="my-5 p-5 sm:p-6">
+        <Heading
+          title="Upload Encrypted Document to IPFS"
+          desc={`Upload Aadhaar Card, PAN Card, or Bank Statement independently. Accepted: PDF, JPG/JPEG, PNG, WEBP (max 10 MB). Use masked sample files for testing — no OCR extraction is performed.`}
+          aside={storageStatus?.storageReady ? <Badge tone="green">Pinata Ready</Badge> : <Badge tone="amber">Setup Required</Badge>}
+        />
+        <div className="mt-4 grid gap-4 sm:grid-cols-3">
+          <Field label="Document type">
+            <select className={fieldClass} value={category} onChange={e => setCategory(e.target.value as DocumentCategory)}>
+              {DOCUMENT_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </Field>
+          <Field label="Associate with loan (optional)">
+            <select className={fieldClass} value={linkLoanId} onChange={e => setLinkLoanId(e.target.value)}>
+              <option value="">Not linked yet</option>
+              {apps.map(a => <option key={a.id} value={a.id}>{a.id.slice(0, 10)}… · {money(a.amount)} ({a.status})</option>)}
+            </select>
+          </Field>
+          <Field label="Select file (PDF / JPG / PNG / WEBP)">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ALLOWED_DOCUMENT_EXTENSIONS.join(',')}
+              className={fieldClass}
+              disabled={uploading}
+              onChange={e => {
+                const picked = e.target.files?.[0] ?? null
+                setUploadError('')
+                setUploadProgress(0)
+                if (picked) {
+                  const err = validateClientDocumentFile(picked)
+                  if (err) { setUploadError(err); setSelectedFile(null); return }
+                }
+                setSelectedFile(picked)
+              }}
+            />
+          </Field>
+        </div>
+        {selectedFile && (
+          <div className="mt-4 flex flex-wrap items-center gap-4 rounded-lg border border-line bg-slate-50/70 p-3">
+            {selectedPreviewUrl ? (
+              <img src={selectedPreviewUrl} alt={`Preview of ${category} before upload`} className="h-24 w-36 rounded-md border border-line bg-white object-cover"/>
+            ) : (
+              <div className="grid h-24 w-36 place-items-center rounded-md border border-line bg-white text-center text-xs font-semibold text-muted">
+                <span>PDF Document<br/>Preview disabled</span>
+              </div>
+            )}
+            <div className="min-w-0 text-sm">
+              <strong className="block break-all text-ink">{selectedFile.name}</strong>
+              <p className="mt-1 text-muted">{category} · {formatBytes(selectedFile.size)} · {selectedFile.type || 'Validated on server'}</p>
+              <button type="button" className="mt-1 text-xs font-semibold text-red-700 hover:underline" onClick={() => { setSelectedFile(null); if (fileInputRef.current) fileInputRef.current.value = '' }}>Clear selection</button>
+            </div>
+          </div>
+        )}
+        {uploading && (
+          <div className="mt-4 space-y-1.5">
+            <div className="flex justify-between text-xs font-medium text-muted">
+              <span>{uploadProgress < 100 ? 'Uploading and encrypting via backend…' : 'Pinning encrypted payload to Pinata IPFS…'}</span>
+              <span>{uploadProgress}%</span>
+            </div>
+            <div className="h-2.5 rounded-full bg-slate-100">
+              <div className="h-full rounded-full bg-brand transition-all" style={{ width: `${uploadProgress}%` }}/>
+            </div>
+          </div>
+        )}
+        {uploadError && <div className="mt-4"><Notice kind="error">{uploadError}</Notice></div>}
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button disabled={!selectedFile || uploading || (storageStatus ? !storageStatus.storageReady : false)} onClick={() => void handleLiveUpload()}>
+            <Icon name="upload" size={16}/>
+            {uploading ? 'Encrypting & Uploading…' : `Encrypt & Upload ${category}`}
+          </Button>
+          <span className="text-xs text-muted">Original unencrypted images/PDFs and encryption keys are never stored in MongoDB or IPFS.</span>
+        </div>
+      </Card>
+    ) : (
+      <div className="mb-5">
+        <Notice>{role === 'Auditor' ? 'Read-only Auditor access: inspect redacted document metadata and verify cryptographic file integrity on IPFS. Downloads, uploads, and deletions are disabled.' : 'Lender access: view, download, and verify integrity of encrypted Aadhaar Card, PAN Card, and Bank Statement files attached to submitted loan applications.'}</Notice>
+      </div>
+    )}
+
+    {actionNotice && <div className="mb-5"><Notice kind={actionNotice.ok ? 'success' : 'error'}>{actionNotice.text}</Notice></div>}
+
+    <Card className="overflow-hidden">
+      <div className="grid gap-3 border-b border-line p-5 sm:grid-cols-3">
+        <Field label="Filter by document type">
+          <select className={fieldClass} value={filterCategory} onChange={e => setFilterCategory(e.target.value)}>
+            <option value="">All types</option>
+            {DOCUMENT_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </Field>
+        <Field label="Integrity status">
+          <select className={fieldClass} value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
+            <option value="">All statuses</option>
+            <option value="Pending">Pending</option>
+            <option value="Verified">Verified</option>
+            <option value="Failed">Failed</option>
+          </select>
+        </Field>
+        {role === 'Admin' && (
+          <div className="flex items-end">
+            <label className="flex min-h-11 items-center gap-2 font-medium">
+              <input type="checkbox" checked={includeArchived} onChange={e => setIncludeArchived(e.target.checked)}/>
+              Include archived documents
+            </label>
+          </div>
+        )}
+      </div>
+      <Table
+        columns={['Document Type', 'File & Size', 'Uploaded', 'IPFS CID', 'Encryption', 'Integrity Status', 'Last Verified', 'Actions']}
+        rows={records.map(d => [
+          <strong>{d.documentType}</strong>,
+          <div className="min-w-0">
+            <span className="block break-words font-medium">{d.documentName}</span>
+            <span className="text-xs text-muted">{formatBytes(d.fileSize)} · {d.documentId.slice(0, 12)}…{d.archived ? ' · Archived' : ''}</span>
+          </div>,
+          stamp(d.uploadedAt),
+          <div className="flex items-center gap-2">
+            <code className="break-all text-xs text-blue-800">{shortHash(d.ipfsCid, 10, 6)}</code>
+            <button type="button" className="text-xs font-semibold text-brand hover:underline" onClick={() => void copyText('IPFS CID', d.ipfsCid)}>Copy</button>
+          </div>,
+          <span className="text-xs font-semibold text-emerald-800">AES-256-GCM</span>,
+          <Badge tone={d.archived ? 'slate' : tone(d.verificationStatus)}>{d.archived ? 'Archived' : d.verificationStatus === 'Verified' ? 'Integrity verified' : d.verificationStatus}</Badge>,
+          <span className="text-xs text-muted">{d.lastVerifiedAt ? stamp(d.lastVerifiedAt) : 'Not checked'}</span>,
+          <div className="grid min-w-40 gap-1">
+            <button type="button" className="min-h-9 text-left font-semibold text-brand hover:underline" onClick={() => setSelectedMeta(d)}>View Metadata</button>
+            {canDownload && !d.archived && (
+              <button type="button" disabled={workingId === d.documentId} className="min-h-9 text-left font-semibold text-brand hover:underline disabled:opacity-50" onClick={() => void handleLiveDownload(d)}>
+                {workingId === d.documentId ? 'Working…' : 'Retrieve & Download'}
+              </button>
+            )}
+            <button type="button" disabled={workingId === d.documentId} className="min-h-9 text-left font-semibold text-brand hover:underline disabled:opacity-50" onClick={() => void handleLiveVerify(d)}>
+              {workingId === d.documentId ? 'Verifying…' : 'Verify Integrity'}
+            </button>
+            {canArchive && !d.archived && (
+              <button type="button" disabled={workingId === d.documentId} className="min-h-9 text-left font-semibold text-red-700 hover:underline disabled:opacity-50" onClick={() => { setArchiveTarget(d); setArchiveReason(''); setUnpinRequested(false) }}>
+                Archive
+              </button>
+            )}
+          </div>,
+        ])}
+      />
+    </Card>
+
+    {selectedMeta && (
+      <Modal title={`Document Metadata · ${selectedMeta.documentType}`} close={() => setSelectedMeta(null)}>
+        <dl className="grid gap-3 text-sm">
+          {[
+            ['Document ID', selectedMeta.documentId],
+            ['Document Type', selectedMeta.documentType],
+            ['File Name', selectedMeta.documentName],
+            ['MIME Type', selectedMeta.mimeType],
+            ['Size', formatBytes(selectedMeta.fileSize)],
+            ['Linked Loan ID', selectedMeta.loanId || 'Not linked to a loan'],
+            ['Encryption', `${selectedMeta.encryptionAlgorithm.toUpperCase()} (HKDF per-document derived key)`],
+            ['Uploaded At', stamp(selectedMeta.uploadedAt)],
+            ['Integrity Status', selectedMeta.verificationStatus === 'Verified' ? 'Integrity verified (not ID authenticity)' : selectedMeta.verificationStatus],
+            ['Last Verified', selectedMeta.lastVerifiedAt ? stamp(selectedMeta.lastVerifiedAt) : 'Not verified yet'],
+            ...(selectedMeta.blockchainTransactionHash ? [['On-Chain Reference Tx', selectedMeta.blockchainTransactionHash]] : []),
+            ...(selectedMeta.lastVerificationError ? [['Last Verification Error', selectedMeta.lastVerificationError]] : []),
+          ].map(([k, v]) => (
+            <div key={k}>
+              <dt className="text-muted">{k}</dt>
+              <dd className="break-all font-semibold">{v}</dd>
+            </div>
+          ))}
+          <div>
+            <dt className="text-muted">IPFS CID</dt>
+            <dd className="break-all font-mono text-xs text-blue-800">{selectedMeta.ipfsCid}</dd>
+          </div>
+          <div>
+            <dt className="text-muted">Original File SHA-256</dt>
+            <dd className="break-all font-mono text-xs">{selectedMeta.originalFileHash}</dd>
+          </div>
+          <div>
+            <dt className="text-muted">Encrypted Payload SHA-256</dt>
+            <dd className="break-all font-mono text-xs">{selectedMeta.encryptedFileHash}</dd>
+          </div>
+        </dl>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <Button kind="secondary" onClick={() => void copyText('IPFS CID', selectedMeta.ipfsCid)}>Copy CID</Button>
+          <Button onClick={() => { const doc = selectedMeta; setSelectedMeta(null); void handleLiveVerify(doc) }}>Verify Integrity</Button>
+        </div>
+      </Modal>
+    )}
+
+    {verifyReport && (
+      <Modal title="IPFS File Integrity Verification Result" close={() => setVerifyReport(null)}>
+        <div className="space-y-4">
+          <Notice kind={verifyReport.valid ? 'success' : 'error'}>
+            <strong>{verifyReport.valid ? 'File Integrity Verified' : 'Integrity Verification Failed'}</strong> — {verifyReport.message}
+          </Notice>
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            <strong>Identity Authenticity Status:</strong> Not checked. Cryptographic hash checks confirm file integrity on IPFS only and do not establish whether an Aadhaar or PAN card is genuine or belongs to the borrower.
+          </div>
+          <dl className="grid gap-3 text-sm">
+            <div><dt className="text-muted">Document ID</dt><dd className="break-all font-mono text-xs">{verifyReport.documentId}</dd></div>
+            <div><dt className="text-muted">IPFS CID</dt><dd className="break-all font-mono text-xs text-blue-800">{verifyReport.ipfsCid}</dd></div>
+            <div><dt className="text-muted">Verification Timestamp</dt><dd className="font-semibold">{stamp(verifyReport.verifiedAt)}</dd></div>
+            <div className="grid grid-cols-3 gap-2">
+              <div><dt className="text-muted">Encrypted Hash</dt><dd className="mt-1"><Badge tone={verifyReport.encryptedHashMatch ? 'green' : 'red'}>{verifyReport.encryptedHashMatch ? 'Match' : 'Mismatch'}</Badge></dd></div>
+              <div><dt className="text-muted">GCM Auth Tag</dt><dd className="mt-1"><Badge tone={verifyReport.authTagValid ? 'green' : 'red'}>{verifyReport.authTagValid ? 'Valid' : 'Invalid'}</Badge></dd></div>
+              <div><dt className="text-muted">Original SHA-256</dt><dd className="mt-1"><Badge tone={verifyReport.originalHashMatch ? 'green' : 'red'}>{verifyReport.originalHashMatch ? 'Match' : 'Mismatch'}</Badge></dd></div>
+            </div>
+            <div><dt className="text-muted">Original SHA-256 Hash</dt><dd className="break-all font-mono text-xs">{verifyReport.originalFileHash}</dd></div>
+            <div><dt className="text-muted">Retrieved Document SHA-256 Hash</dt><dd className="break-all font-mono text-xs">{verifyReport.retrievedFileHash || 'Unavailable (decryption or retrieval failed)'}</dd></div>
+          </dl>
+          <div className="flex justify-end"><Button onClick={() => setVerifyReport(null)}>Close Report</Button></div>
+        </div>
+      </Modal>
+    )}
+
+    {archiveTarget && (
+      <Modal title="Archive Document" close={() => setArchiveTarget(null)}>
+        <div className="space-y-4">
+          <p className="text-muted">
+            Archive <strong>{archiveTarget.documentType}</strong> ({shortHash(archiveTarget.ipfsCid, 10, 6)}).
+            {archiveTarget.loanId ? ' Because this document is referenced by a loan record, its IPFS pin will be preserved for compliance and audit integrity.' : ' It will be soft-deleted from active views and logged to the audit ledger.'}
+          </p>
+          <Field label="Reason (optional)">
+            <input className={fieldClass} value={archiveReason} onChange={e => setArchiveReason(e.target.value)} placeholder="e.g., Superseded by updated document" />
+          </Field>
+          {role === 'Admin' && !archiveTarget.loanId && (
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" checked={unpinRequested} onChange={e => setUnpinRequested(e.target.checked)}/>
+              Also request unpin from Pinata (unreferenced documents only)
+            </label>
+          )}
+          <div className="flex flex-wrap gap-3">
+            <Button kind="secondary" onClick={() => setArchiveTarget(null)}>Cancel</Button>
+            <Button kind="danger" disabled={workingId === archiveTarget.documentId} onClick={() => void handleConfirmArchive()}>
+              {workingId === archiveTarget.documentId ? 'Archiving…' : 'Confirm Archive'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    )}
   </>
 }
 function Contract({ app, apps, select, events, change, go, onDisburse, onRegister, token, busy }: { app: Application; apps: Application[]; select: (id: string) => void; events: LedgerEvent[]; change: (a: Application, event: string, ok?: boolean) => void; go: (s: string) => void; onDisburse?: (id: string) => Promise<void>; onRegister?: (id: string) => Promise<void>; token?: string; busy?: boolean }) {
@@ -737,18 +1631,183 @@ function Contract({ app, apps, select, events, change, go, onDisburse, onRegiste
     <Card className="mt-5 overflow-hidden"><div className="p-5"><Heading title="Contract Event History" aside={<Button kind="secondary" onClick={() => go('ledger')}>Open Blockchain Explorer</Button>}/></div>{contractRows.length ? <Table columns={connected ? ['Action', 'Transaction Hash', 'Block', 'Amount', 'Timestamp', 'Status'] : ['Event', 'Timestamp', 'Status']} rows={contractRows}/> : <p className="px-5 pb-5 text-muted">No smart contract events recorded for this loan yet.</p>}</Card>
   </>
 }
-function Reports({ apps }: { apps: Application[] }) {
+function Reports({ apps, token }: { apps: Application[]; token?: string }) {
+  const [aiData, setAiData] = useState<AiMetricsResponse | null>(null)
+  const [loadingAi, setLoadingAi] = useState(false)
+  const [aiError, setAiError] = useState('')
+
+  useEffect(() => {
+    if (!connected || !token) return
+    let active = true
+    setLoadingAi(true)
+    setAiError('')
+    void getAiMetrics(token)
+      .then(data => { if (active) setAiData(data) })
+      .catch(e => { if (active) setAiError(errorText(e)) })
+      .finally(() => { if (active) setLoadingAi(false) })
+    return () => { active = false }
+  }, [token])
+
   const recent = Array.from({ length: 4 }, (_, i) => { const start = -7 * (3 - i); return { label: i === 3 ? 'Last 7 days' : `${-start + 7}–${-start + 1} days ago`, count: apps.filter(a => Math.max(0, Math.floor((Date.now() - new Date(a.date).getTime()) / 86400000)) >= -start && Math.floor((Date.now() - new Date(a.date).getTime()) / 86400000) < -start + 7).length } })
   const disbursed = apps.filter(a => a.disbursed > 0)
   const summary = [
-    { title: 'Risk Category Distribution', rows: (['Low', 'Medium', 'High', 'Not assessed'] as const).map(label => ({ label, count: apps.filter(a => (a.risk ?? 'Not assessed') === label).length })) },
+    { title: 'Workspace Risk Distribution', rows: (['Low', 'Medium', 'High', 'Not assessed'] as const).map(label => ({ label, count: apps.filter(a => (a.risk ?? 'Not assessed') === label).length })) },
     { title: 'Application Trends', rows: recent },
     { title: 'Approval and Rejection', rows: ['Approved', 'Rejected', 'Pending'].map(label => ({ label, count: apps.filter(a => a.status === label).length })) },
     { title: 'Repayment Completion', rows: [{ label: 'Completed', count: disbursed.filter(a => !a.outstanding).length }, { label: 'In progress', count: disbursed.filter(a => a.outstanding > 0).length }] },
   ]
-  return <><Intro title="Reports & Model Evaluation" desc="Review activity from the demo workspace and see what will be measured once a model is connected."/><Notice>No fitted model, held-out predictions or labels are available here. Metrics and the confusion matrix are intentionally left blank.</Notice><div className="my-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{[['Precision','Of flagged borrowers, how many had serious delinquency'], ['Recall','Of actual serious delinquencies, how many were flagged'], ['F1-score','Harmonic mean of precision and recall'], ['ROC-AUC','Discrimination across classification thresholds']].map(([title, detail]) => <Metric key={title} title={title} value="—" detail={detail} icon="chart"/>)}</div>
-    <div className="grid gap-5 sm:grid-cols-2">{summary.map(g => <Card key={g.title} className="p-5"><Heading title={g.title} desc="Synthetic application data"/><div className="mt-4 grid gap-3">{g.rows.map((r, i) => <div key={r.label}><div className="mb-1 flex justify-between gap-3"><span>{r.label}</span><strong>{r.count}</strong></div><div className="h-2 rounded-full bg-slate-100"><div className={`h-full rounded-full ${i % 2 ? 'bg-teal-600' : 'bg-brand'}`} style={{ width: `${100 * r.count / Math.max(1, ...g.rows.map(x => x.count))}%` }}/></div></div>)}</div></Card>)}</div>
-    <Card className="mt-5 overflow-hidden"><div className="p-5"><Heading title="Confusion Matrix" desc="Target: SeriousDlqin2yrs · Awaiting held-out evaluation"/></div><Table columns={['Actual outcome', 'Predicted 0', 'Predicted 1']} rows={[[ 'Actual 0 · No serious delinquency', '—', '—' ], ['Actual 1 · Serious delinquency', '—', '—']]}/></Card>
+
+  const modelReady = Boolean(aiData?.modelAvailable && aiData?.modelMetrics?.metrics)
+  const m = aiData?.modelMetrics?.metrics
+  const cm = m?.confusion_matrix
+  const ds = aiData?.datasetStats
+  const fmtMetric = (v?: number | null) => typeof v === 'number' ? v.toFixed(4) : '—'
+
+  return <><Intro title="Reports, Model Evaluation & Dataset Analytics" desc="Transparent three-class (Low, Medium, High) model metrics from the FastAPI service and verified statistics directly from the SmartLend synthetic dataset." />
+    <Notice kind={modelReady ? 'success' : 'info'}>
+      {loadingAi ? 'Loading live model metrics and dataset statistics…' : aiError ? `Could not load AI metrics: ${aiError}` : modelReady
+        ? <><strong>Trained model connected:</strong> {aiData?.modelMetrics?.model_name} ({aiData?.modelMetrics?.model_version || '—'}) · Dataset: {aiData?.modelMetrics?.dataset_version || ds?.datasetVersion || DATASET_VERSION}. {SYNTHETIC_DISCLAIMER}</>
+        : <><strong>Awaiting trained model artifact.</strong> {aiData?.modelError || 'No trained model artifact is connected in this environment.'} Model metrics and the 3×3 confusion matrix are intentionally left blank (<code>—</code>) — no metrics are fabricated.</>}
+    </Notice>
+
+    <div className="my-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <Metric title="Macro F1" value={modelReady ? fmtMetric(m?.macro_f1) : '—'} detail="Equal weight across Low, Medium, High" icon="chart"/>
+      <Metric title="Weighted F1" value={modelReady ? fmtMetric(m?.weighted_f1) : '—'} detail="Support-weighted 3-class F1" icon="chart" color="teal"/>
+      <Metric title="Multiclass ROC-AUC" value={modelReady ? fmtMetric(m?.roc_auc_ovr_macro) : '—'} detail="One-vs-rest macro AUC" icon="activity" color="violet"/>
+      <Metric title="Accuracy" value={modelReady ? fmtMetric(m?.accuracy) : '—'} detail="Held-out stratified 20% split" icon="check" color="amber"/>
+    </div>
+
+    <div className="grid gap-5 xl:grid-cols-2">
+      <Card className="overflow-hidden">
+        <div className="p-5"><Heading title="3×3 Confusion Matrix" desc={`Target: risk_category (class order: Low, Medium, High) · ${modelReady ? 'Held-out stratified validation split' : 'Awaiting trained model artifact'}`}/></div>
+        <Table
+          columns={['Actual \\ Predicted', 'Predicted Low', 'Predicted Medium', 'Predicted High']}
+          rows={RISK_CLASSES.map((rowCls, ri) => [
+            <strong>Actual {rowCls}</strong>,
+            ...RISK_CLASSES.map((_, ci) => modelReady && cm?.[ri]?.[ci] !== undefined ? String(cm[ri][ci]) : '—'),
+          ])}
+        />
+      </Card>
+      <Card className="overflow-hidden">
+        <div className="p-5"><Heading title="Per-Class Precision, Recall & F1" desc={modelReady ? 'Measured on held-out validation split' : 'Awaiting trained model artifact'}/></div>
+        <Table
+          columns={['Risk Class', 'Precision', 'Recall', 'F1', 'Support']}
+          rows={RISK_CLASSES.map(cls => {
+            const pc = m?.per_class?.[cls]
+            return [
+              <Badge tone={tone(cls)}>{cls}</Badge>,
+              modelReady ? fmtMetric(pc?.precision) : '—',
+              modelReady ? fmtMetric(pc?.recall) : '—',
+              modelReady ? fmtMetric(pc?.f1_score ?? pc?.f1) : '—',
+              modelReady && pc ? String(pc.support) : '—',
+            ]
+          })}
+        />
+      </Card>
+    </div>
+
+    {modelReady && aiData?.modelMetrics?.ablation_results && (() => {
+      const ablationRows = Object.entries(aiData.modelMetrics.ablation_results).flatMap(([featureSet, models]) =>
+        Object.entries(models).map(([modelName, scores]) => [
+          <strong>{modelName}</strong>,
+          <code className="text-xs text-blue-800">{featureSet}</code>,
+          featureSet === 'raw_12' ? '12' : featureSet === 'predecision_17' ? '17' : '—',
+          scores.macro_f1.toFixed(4),
+          scores.weighted_f1.toFixed(4),
+          scores.roc_auc_ovr_macro !== null ? scores.roc_auc_ovr_macro.toFixed(4) : '—',
+        ]),
+      )
+      return ablationRows.length > 0 ? (
+        <Card className="mt-5 overflow-hidden">
+          <div className="p-5"><Heading title="Model Comparison & Feature Ablation" desc={`Stratified comparison of raw_12 vs predecision_17 feature sets (benchmark APR: ${aiData.modelMetrics.benchmark_apr_percent ?? DEFAULT_BENCHMARK_APR_PERCENT}%; annual_interest_rate_percent excluded).`}/></div>
+          <Table
+            columns={['Model', 'Feature Set', 'Features', 'Macro F1', 'Weighted F1', 'ROC-AUC (OVR)']}
+            rows={ablationRows}
+          />
+        </Card>
+      ) : null
+    })()}
+
+    <Card className="mt-5 p-5 sm:p-6">
+      <Heading
+        title="Training Dataset Analytics (Synthetic Data Distributions)"
+        desc={ds ? `${ds.filename} · ${ds.totalRows.toLocaleString('en-IN')} rows × ${ds.totalColumns} columns · Missing: ${ds.missingValues} · Duplicates: ${ds.duplicateRows}` : 'Connect to the backend API to inspect live statistics computed directly from the uploaded SmartLend CSV dataset.'}
+        aside={<Badge tone="amber">Not model metrics</Badge>}
+      />
+      {ds ? <>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-lg border border-line bg-slate-50/70 p-4"><div className="text-xs text-muted">Total Records</div><div className="mt-1 text-2xl font-bold">{ds.totalRows.toLocaleString('en-IN')}</div></div>
+          <div className="rounded-lg border border-line bg-slate-50/70 p-4"><div className="text-xs text-muted">Columns ({ds.rawFeatureCount} raw / {ds.derivedFeatureCount} derived)</div><div className="mt-1 text-2xl font-bold">{ds.totalColumns}</div></div>
+          <div className="rounded-lg border border-line bg-slate-50/70 p-4"><div className="text-xs text-muted">Missing / Duplicates</div><div className="mt-1 text-2xl font-bold">{ds.missingValues} / {ds.duplicateRows}</div></div>
+          <div className="rounded-lg border border-line bg-slate-50/70 p-4"><div className="text-xs text-muted">Imbalance (High : Low)</div><div className="mt-1 text-2xl font-bold">{ds.imbalanceRatio}:1</div></div>
+        </div>
+        <div className="mt-5 grid gap-5 lg:grid-cols-2">
+          <div>
+            <h3 className="text-sm font-bold text-ink">Class Distribution (risk_category)</h3>
+            <div className="mt-3 grid gap-3">
+              {RISK_CLASSES.map(cls => {
+                const entry = ds.classDistribution.find(c => c.risk === cls)
+                const count = entry?.count ?? 0
+                const pct = entry?.pct ?? (ds.totalRows ? (count / ds.totalRows) * 100 : 0)
+                const barColor = cls === 'Low' ? 'bg-teal-600' : cls === 'High' ? 'bg-red-600' : 'bg-amber-500'
+                return <div key={cls}>
+                  <div className="mb-1 flex justify-between text-sm"><span>{cls} Risk</span><strong>{count.toLocaleString('en-IN')} ({pct.toFixed(2)}%)</strong></div>
+                  <div className="h-2.5 rounded-full bg-slate-100"><div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }}/></div>
+                </div>
+              })}
+            </div>
+            <div className="mt-4 rounded-lg border border-blue-200/80 bg-[#edf4ff] p-3 text-xs leading-relaxed text-[#23447a]">
+              <strong>Leakage Prevention:</strong> {ds.leakageNote}
+            </div>
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-ink">Risk Breakdown by Repayment History</h3>
+            <div className="mt-3 overflow-x-auto">
+              <Table
+                columns={['Tier', 'Total', 'Low', 'Medium', 'High']}
+                rows={ds.repaymentHistoryByRisk.map(r => [<strong>{r.label}</strong>, r.total.toLocaleString('en-IN'), r.Low.toLocaleString('en-IN'), r.Medium.toLocaleString('en-IN'), r.High.toLocaleString('en-IN')])}
+              />
+            </div>
+          </div>
+        </div>
+        <div className="mt-5 grid gap-5 lg:grid-cols-2">
+          <div>
+            <h3 className="text-sm font-bold text-ink">Risk Breakdown by Income Stability</h3>
+            <div className="mt-3 overflow-x-auto">
+              <Table
+                columns={['Tier', 'Total', 'Low', 'Medium', 'High']}
+                rows={ds.incomeStabilityByRisk.map(r => [<strong>{r.label}</strong>, r.total.toLocaleString('en-IN'), r.Low.toLocaleString('en-IN'), r.Medium.toLocaleString('en-IN'), r.High.toLocaleString('en-IN')])}
+              />
+            </div>
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-ink">Risk Breakdown by Previous Default</h3>
+            <div className="mt-3 overflow-x-auto">
+              <Table
+                columns={['Default', 'Total', 'Low', 'Medium', 'High']}
+                rows={ds.previousDefaultByRisk.map(r => [<strong>{r.label}</strong>, r.total.toLocaleString('en-IN'), r.Low.toLocaleString('en-IN'), r.Medium.toLocaleString('en-IN'), r.High.toLocaleString('en-IN')])}
+              />
+            </div>
+          </div>
+        </div>
+        {ds.featureMeansByRisk.length > 0 && <div className="mt-5">
+          <h3 className="mb-3 text-sm font-bold text-ink">Mean Numeric Feature Values by Risk Category</h3>
+          <Table
+            columns={['Feature', 'Low Mean', 'Medium Mean', 'High Mean']}
+            rows={ds.featureMeansByRisk.map(row => {
+              const fmt = (v: number) => row.unit === 'inr' ? money(v) : row.unit === 'ratio' ? v.toFixed(3) : row.unit === 'months' ? `${v.toFixed(1)} mo` : row.unit === 'pct' ? `${v.toFixed(2)}%` : v.toLocaleString('en-IN')
+              return [row.label, fmt(row.Low), fmt(row.Medium), fmt(row.High)]
+            })}
+          />
+        </div>}
+        {ds.dataQualityNotes.length > 0 && <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <strong>Synthetic Dataset Quality Notes:</strong>
+          <ul className="mt-2 list-disc space-y-1 pl-5">{ds.dataQualityNotes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+        </div>}
+      </> : <p className="mt-3 text-sm text-muted">Dataset statistics are loaded from <code>/api/v1/ai/metrics</code> when connected to the backend server.</p>}
+    </Card>
+
+    <div className="mt-5 grid gap-5 sm:grid-cols-2">{summary.map(g => <Card key={g.title} className="p-5"><Heading title={g.title} desc="Active workspace application data"/><div className="mt-4 grid gap-3">{g.rows.map((r, i) => <div key={r.label}><div className="mb-1 flex justify-between gap-3"><span>{r.label}</span><strong>{r.count}</strong></div><div className="h-2 rounded-full bg-slate-100"><div className={`h-full rounded-full ${i % 2 ? 'bg-teal-600' : 'bg-brand'}`} style={{ width: `${100 * r.count / Math.max(1, ...g.rows.map(x => x.count))}%` }}/></div></div>)}</div></Card>)}</div>
   </>
 }
 type DemoUser = { id?: string; name: string; email: string; phone?: string | null; role: Role; enabled: boolean }
@@ -809,7 +1868,7 @@ function WorkspaceOverview({ role, apps, events, auditLogs = [], auditStatus, us
         ['Loan applications', apps.length, 'file'],
         ['Audit records', connected ? (auditStatus?.totalRecords ?? 0) : events.filter(e => e.ok).length, 'check'],
         ['Failed alerts (recent)', connected ? failedAuditCount : events.filter(e => !e.ok).length, 'info'],
-        ['Demo IPFS documents', docCount, 'folder'],
+        [connected ? 'IPFS documents' : 'Demo IPFS documents', docCount, 'folder'],
         ['Ledger integrity', <span className="text-lg">{connected ? liveLedgerStatus : (events.every((_, i) => integrity(events, i).valid) ? 'Verified' : 'Alert')}</span>, 'chain'],
       ]
     : [['Total applications', apps.length, 'file'], ...statusCards(apps).filter(([s]) => role === 'Lender' || s !== 'Rejected').map(([s, n]): [string, ReactNode, string] => [`${s} applications`, n, s === 'Pending' ? 'clock' : 'shield']), [role === 'Borrower' ? 'Outstanding balance' : 'Simulated disbursement', money(role === 'Borrower' ? outstanding : disbursed), 'wallet']]
@@ -1005,6 +2064,8 @@ export default function App() {
   const [profile, setProfile] = useState({ name: sample.name, email: sample.email })
   const [activeUser, setActiveUser] = useState<DemoUser>(initialUsers[0])
   const [formDocs, setFormDocs] = useState<string[]>([])
+  const [docSlots, setDocSlots] = useState<LoanDocSlot[]>(defaultLoanDocSlots)
+  const [liveDocCount, setLiveDocCount] = useState(0)
   const [identity, setIdentity] = useState('Pending')
   const [badCredential, setBadCredential] = useState(false)
   const [drawer, setDrawer] = useState(false)
@@ -1044,13 +2105,13 @@ export default function App() {
   function signOut() {
     if (connected) void logoutSession(token).catch(() => {})
     setSession(null); setApps([]); setAppId(''); setSwitcher(false)
-    setRole('Borrower'); setActiveUser(initialUsers[0]); setForm(sample); setProfile({ name: sample.name, email: sample.email }); setFormDocs([]); setIdentity('Pending')
+    setRole('Borrower'); setActiveUser(initialUsers[0]); setForm(sample); setProfile({ name: sample.name, email: sample.email }); setFormDocs([]); setDocSlots(defaultLoanDocSlots); setLiveDocCount(0); setIdentity('Pending')
     go('login')
   }
   function onSession(s: Session, keepRoute = false) {
     const { user } = s
     setSession(s); setApps([]); setAppId(''); setRole(user.role); setActiveUser({ ...user, enabled: user.status !== 'Disabled' })
-    setProfile({ name: user.name, email: user.email }); setForm({ ...sample, name: user.name, email: user.email }); setFormDocs([])
+    setProfile({ name: user.name, email: user.email }); setForm({ ...sample, name: user.name, email: user.email }); setFormDocs([]); setDocSlots(defaultLoanDocSlots); setLiveDocCount(0)
     if (!keepRoute) go('overview')
   }
   function applyApiError(e: unknown) {
@@ -1079,6 +2140,7 @@ export default function App() {
     let ignore = false
     setLoading(true); setApiError('')
     loadLoans(token).then(rows => { if (!ignore) setApps(rows) }, e => { if (!ignore) applyApiError(e) }).finally(() => { if (!ignore) setLoading(false) })
+    listDocuments(token).then(res => { if (!ignore) setLiveDocCount(res.documents.length) }).catch(() => {})
     void refreshAuditOverview(token)
     return () => { ignore = true; setLoading(false) }
   }, [token])
@@ -1106,15 +2168,20 @@ export default function App() {
     setActiveUser(r === 'Borrower' && !email ? { ...user, ...profile } : user); setRole(r); go('overview')
   }
   function change(a: Application, event: string, ok = true) { setApps(list => list.map(item => item.id === a.id ? a : item)); setEvents(list => addEvent(list, a.id, event, ok)) }
-  function submit() {
-    if (connected) { void updateLoan('/loans', 'POST', appPayload(form), 'Application saved. Your budget-based estimate is ready.', 'recommendation').catch(() => {}); return }
+  function submit(documentIds: string[] = []) {
+    if (connected) {
+      void updateLoan('/loans', 'POST', appPayload(form, documentIds), 'Application saved with attached encrypted documents. Your budget-based estimate is ready.', 'recommendation')
+        .then(() => { setDocSlots(defaultLoanDocSlots); setLiveDocCount(c => c) })
+        .catch(() => {})
+      return
+    }
     const a: Application = { ...form, id: `SL-${1043 + apps.length - initialApps.length}`, date: dateAt(), status: 'Pending', verified: identity === 'Verified', docs: formDocs.filter(Boolean), approved: 0, disbursed: 0, outstanding: 0, repayments: [] }
     setApps(list => [a, ...list]); setAppId(a.id); setEvents(list => addEvent(list, a.id, 'Application submitted')); go('assessment'); setToast(`Application ${a.id} submitted. The assessment shows synthetic scenarios, not a prediction for this application.`)
   }
   function open(a: Application) { setAppId(a.id); if (a.risk) viewRisk(a.risk); go('review') }
   const supportLink: [string, string, string] = ['Customer Care', 'info', 'support']
   const links = role === 'Borrower' || role === 'Admin' ? [...navs[role].slice(0, -1), [...navs[role].at(-1)!, supportLink]] : navs[role]
-  const restricted = role === 'Borrower' ? ['applications', 'approved', 'rejected', 'review', 'contract', 'users', 'products', 'reports'] : role === 'Lender' ? ['users', 'products', 'identity', 'apply', 'profile', 'loans', 'repayments', 'support'] : role === 'Auditor' ? knownPages.filter(p => !['overview', 'ledger', 'reports'].includes(p)) : ['identity', 'apply', 'profile', 'loans', 'repayments', 'contract']
+  const restricted = role === 'Borrower' ? ['applications', 'approved', 'rejected', 'review', 'contract', 'users', 'products', 'reports'] : role === 'Lender' ? ['users', 'products', 'identity', 'apply', 'profile', 'loans', 'repayments', 'support'] : role === 'Auditor' ? knownPages.filter(p => !['overview', 'ledger', 'documents', 'reports'].includes(p)) : ['identity', 'apply', 'profile', 'loans', 'repayments', 'contract']
   const accessDenied = restricted.includes(page)
   const current = accessDenied ? 'overview' : page
   const label = links.flat().find(l => l[2] === current)?.[0] ?? ({ review: 'Application Review', reports: 'Model Evaluation', recommendation: 'Loan Recommendations', products: 'Loan Products' } as Record<string, string>)[current] ?? 'Workspace'
@@ -1139,15 +2206,15 @@ export default function App() {
       {loading && <div className="mb-5"><Notice>Loading saved loans…</Notice></div>}
       {current === 'assessment' && <Assessment risk={risk} setRisk={viewRisk} app={selectedApp} go={go} created={scenarioDate} busy={busy} onAssess={connected ? id => { void updateLoan(`/loans/${id}/assess`, 'POST', undefined, 'AI risk assessment updated.').catch(() => {}) } : undefined}/>}
       {current === 'recommendation' && <Recommendation app={selectedApp}/>}
-      {current === 'overview' && (role === 'Auditor' ? <AuditorDashboard apps={apps} events={events} auditStatus={auditStatus} go={go}/> : <WorkspaceOverview role={role} apps={role === 'Borrower' ? myApps : apps} events={connected ? [] : role === 'Borrower' ? events.filter(e => myApps.some(a => a.id === e.loan)) : events} auditLogs={auditLogs} auditStatus={auditStatus} users={users} docCount={connected ? 0 : docs.length} go={go} open={open}/>)}
-      {current === 'reports' && <Reports apps={role === 'Borrower' ? myApps : apps}/>}
+      {current === 'overview' && (role === 'Auditor' ? <AuditorDashboard apps={apps} events={events} auditStatus={auditStatus} go={go}/> : <WorkspaceOverview role={role} apps={role === 'Borrower' ? myApps : apps} events={connected ? [] : role === 'Borrower' ? events.filter(e => myApps.some(a => a.id === e.loan)) : events} auditLogs={auditLogs} auditStatus={auditStatus} users={users} docCount={connected ? liveDocCount : docs.length} go={go} open={open}/>)}
+      {current === 'reports' && <Reports apps={role === 'Borrower' ? myApps : apps} token={token}/>}
       {current === 'identity' && <><Intro title="Digital Identity Verification" desc="Verify a synthetic digital credential before submitting a loan application."/><div className="mb-5"><Notice>This is a demo digital credential, not government identity verification. No real signature is checked.</Notice></div><Card className="p-6"><Heading title="Demo Identity Profile" aside={<Badge tone={tone(identity)}>{identity === 'Verified' ? 'Verification Successful' : `Verification ${identity}`}</Badge>}/><dl className="my-5 grid gap-4 sm:grid-cols-2">{[['Credential holder', profile.name], ['Credential ID', `DEMO-${demoHash(profile.email).slice(2)}`], ['Credential issuer', 'SmartLend Demo Authority'], ['Created', dateLabel(sessionDate)], ['Digital signature status', identity === 'Verified' ? 'Valid (simulated)' : identity === 'Failed' ? 'Invalid (simulated)' : 'Not checked']].map(([k, v]) => <div key={k}><dt className="text-muted">{k}</dt><dd className="mt-1 font-semibold">{v}</dd></div>)}</dl><label className="mb-4 flex min-h-11 items-center gap-2"><input type="checkbox" checked={badCredential} onChange={e => { setBadCredential(e.target.checked); setIdentity('Pending') }}/> Test a failed demo credential</label><div className="flex flex-wrap gap-3"><Button onClick={() => setIdentity(badCredential ? 'Failed' : 'Verified')}>Verify Identity</Button>{identity === 'Verified' && <Button kind="secondary" onClick={() => go('apply')}>Continue to Application</Button>}</div>{identity === 'Failed' && <div className="mt-4"><Notice kind="error">The simulated signature is invalid. Clear the failure test and verify again.</Notice></div>}</Card></>}
-      {current === 'apply' && <LoanForm form={form} setForm={setForm} savedDocs={formDocs} setDocs={setFormDocs} verified={connected || identity === 'Verified'} go={go} save={() => setToast('Draft kept in this browser session. It will reset on refresh.')} submit={submit} busy={busy}/>}
+      {current === 'apply' && <LoanForm form={form} setForm={setForm} savedDocs={formDocs} setDocs={setFormDocs} docSlots={docSlots} setDocSlots={setDocSlots} token={token} verified={connected || identity === 'Verified'} go={go} save={() => setToast('Draft kept in this browser session. It will reset on refresh.')} submit={submit} busy={busy}/>}
       {['applications', 'approved', 'rejected'].includes(current) && <><Intro title={label} desc="Search and review synthetic applications and their demo decisions."/><Applications key={current} apps={apps} select={open} fixed={current === 'approved' ? 'Approved' : current === 'rejected' ? 'Rejected' : undefined}/></>}
-      {current === 'review' && (app ? <Review key={app.id} app={app} go={go} busy={busy} canDecide={role === 'Lender'} onAssess={connected ? id => { void updateLoan(`/loans/${id}/assess`, 'POST', undefined, 'AI risk assessment updated.').catch(() => {}) } : undefined} decide={(status, reason) => { if (connected) void updateLoan(`/loans/${app.id}/decision`, 'PATCH', { status, reason }, 'Decision saved.').catch(() => {}); else change({ ...app, status, reason, approved: status === 'Approved' ? app.amount : 0 }, status === 'Approved' ? 'Lender approval' : 'Lender rejection') }}/> : <Notice>No application to review yet.</Notice>)}
+      {current === 'review' && (app ? <Review key={app.id} app={app} go={go} busy={busy} canDecide={role === 'Lender'} canAssign={connected && role === 'Admin'} lenders={users.filter((u): u is typeof u & { id: string } => u.role === 'Lender' && u.enabled && Boolean(u.id)).map(u => ({ id: u.id, name: u.name, email: u.email }))} onAssign={connected && role === 'Admin' ? (id, lenderId) => { void updateLoan(`/loans/${id}/assign`, 'PATCH', { lenderId }, lenderId ? 'Loan assigned to Lender.' : 'Loan unassigned from Lender.').catch(() => {}) } : undefined} onAssess={connected ? id => { void updateLoan(`/loans/${id}/assess`, 'POST', undefined, 'AI risk assessment updated.').catch(() => {}) } : undefined} decide={(status, reason) => { if (connected) void updateLoan(`/loans/${app.id}/decision`, 'PATCH', { status, reason }, 'Decision saved.').catch(() => {}); else change({ ...app, status, reason, approved: status === 'Approved' ? app.amount : 0 }, status === 'Approved' ? 'Lender approval' : 'Lender rejection') }}/> : <Notice>No application to review yet.</Notice>)}
       {current === 'contract' && (app && (!connected || role === 'Lender') ? <Contract app={app} apps={apps} select={setAppId} events={connected ? [] : events} change={change} go={go} busy={busy} token={token} onRegister={connected ? id => updateLoan(`/loans/${id}/blockchain/register`, 'POST', undefined, 'Loan registered on FinTrustLoan contract.') : undefined} onDisburse={connected ? id => updateLoan(`/loans/${id}/disburse`, 'POST', undefined, 'Simulated disbursement executed on smart contract.') : undefined}/> : <Notice>Disbursement is available to lenders with a saved loan application.</Notice>)}
       {current === 'ledger' && <Ledger events={events} setEvents={setEvents} readOnly={role === 'Auditor'} role={role} token={token} onAuditUpdated={s => setAuditStatus(s)}/>}
-      {current === 'documents' && <Documents docs={docs} setDocs={setDocs}/>}
+      {current === 'documents' && <Documents docs={docs} setDocs={setDocs} role={role} token={token} apps={role === 'Borrower' ? myApps : apps} onDocsCountChange={setLiveDocCount} onApiError={applyApiError}/>}
       {['loans', 'repayments'].includes(current) && <Tracking apps={myApps} repayments={current === 'repayments'} go={go} pay={connected ? (id, amount, requestId) => updateLoan(`/loans/${id}/repayments`, 'POST', { amount, requestId }, 'Simulated payment saved. Your balance and reminder have been updated.') : undefined}/>}
       {current === 'support' && <Support token={token ?? ''} admin={role === 'Admin'}/>}
       {current === 'users' && <AdminUsers users={users} setUsers={setUsers} token={token} onApiError={applyApiError}/>}

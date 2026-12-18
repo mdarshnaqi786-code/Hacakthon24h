@@ -88,6 +88,13 @@ const SENSITIVE_KEYS = new Set([
   'cookie',
   'email',
   'phone',
+  'encryptionkey',
+  'pinatajwt',
+  'initializationvector',
+  'authenticationtag',
+  'authtag',
+  'iv',
+  'dek',
 ])
 
 function canonicalize(value: unknown): unknown {

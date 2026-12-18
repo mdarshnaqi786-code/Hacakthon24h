@@ -2,7 +2,9 @@
   "name": "smartlend-api",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node --env-file=.env --watch --import tsx src/server.ts",
     "build": "tsc -p tsconfig.json",
@@ -14,6 +16,7 @@
     "verify": "npm run build && npm test"
   },
   "dependencies": {
+    "@types/multer": "^2.3.0",
     "bcrypt": "^6.0.0",
     "cors": "^2.8.6",
     "csv-parse": "^6.1.0",
@@ -23,6 +26,7 @@
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.3.0",
+    "multer": "^2.5.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {

@@ -165,4 +165,29 @@ describe("FinTrustLoan", function () {
     await expect(contract.connect(lender).disburseLoan("MISSING-LOAN"))
       .to.be.revertedWithCustomError(contract, "LoanNotFound");
   });
+
+  it("records and retrieves optional document CID/hash references with lender/admin authorization", async function () {
+    const { contract, lender, borrower, stranger } = await deployFixture();
+    await contract.connect(lender).registerLoan("LOAN-DOC-1", borrower.address, 50000, 50000, 12);
+
+    const contentHash = ethers.sha256(ethers.toUtf8Bytes("encrypted-doc-hash-sample"));
+    const sampleCid = "bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    await expect(
+      contract.connect(stranger).recordDocumentReference("LOAN-DOC-1", "DOC-1", sampleCid, contentHash)
+    ).to.be.revertedWithCustomError(contract, "UnauthorizedLender");
+
+    await expect(
+      contract.connect(lender).recordDocumentReference("LOAN-DOC-1", "DOC-1", sampleCid, contentHash)
+    )
+      .to.emit(contract, "DocumentReferenced")
+      .withArgs("LOAN-DOC-1", "LOAN-DOC-1", "DOC-1", sampleCid, contentHash, lender.address, anyValue);
+
+    const refs = await contract.getLoanDocuments("LOAN-DOC-1");
+    expect(refs.length).to.equal(1);
+    expect(refs[0].documentId).to.equal("DOC-1");
+    expect(refs[0].ipfsCid).to.equal(sampleCid);
+    expect(refs[0].contentHash).to.equal(contentHash);
+    expect(refs[0].recordedBy).to.equal(lender.address);
+  });
 });

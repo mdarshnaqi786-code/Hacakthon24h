@@ -4,6 +4,7 @@ import type { Config } from '../config/env.js'
 import { createAiController } from '../controllers/ai.js'
 import { getAuditLogById, getAuditStatus, listAuditLogs, verifyAuditLogs } from '../controllers/auditLogs.js'
 import { createBlockchainController } from '../controllers/blockchain.js'
+import { createDocumentController, handleDocumentUploadMiddleware } from '../controllers/documents.js'
 import { createLoanController } from '../controllers/loans.js'
 import { createProduct, listProducts, updateProduct } from '../controllers/products.js'
 import { createTicket, listTickets, replyToTicket } from '../controllers/support.js'
@@ -34,6 +35,7 @@ export function routes(config: Config) {
   const loans = createLoanController(config)
   const ai = createAiController(config)
   const blockchain = createBlockchainController(config)
+  const documents = createDocumentController(config)
   const requireAuth = authenticate(auth, config.WEB_ORIGIN)
   router.use('/auth', authLimit())
 
@@ -149,6 +151,7 @@ export function routes(config: Config) {
   })
 
   router.get('/ai/health', requireAuth, allow('Lender', 'Admin', 'Auditor'), ai.checkHealth)
+  router.get('/ai/metrics', requireAuth, allow('Borrower', 'Lender', 'Admin', 'Auditor'), ai.getMetrics)
   router.get('/blockchain/status', requireAuth, allow('Borrower', 'Lender', 'Admin', 'Auditor'), blockchain.getStatus)
 
   router.use('/audit-logs', requireAuth)
@@ -175,9 +178,19 @@ export function routes(config: Config) {
   router.get('/loans/:id/blockchain', allow('Borrower', 'Lender', 'Admin', 'Auditor'), loans.getLoanBlockchain)
   router.post('/loans/:id/blockchain/register', allow('Lender', 'Admin'), loans.registerLoanOnChain)
   router.post('/loans/:id/assess', allow('Borrower', 'Lender', 'Admin'), loans.assessLoan)
+  router.patch('/loans/:id/assign', allow('Admin'), loans.assignLoan)
   router.patch('/loans/:id/decision', allow('Lender'), loans.decideLoan)
   router.post('/loans/:id/disburse', allow('Lender'), loans.disburseLoan)
   router.post('/loans/:id/repayments', allow('Borrower'), loans.repayLoan)
+  router.use('/documents', requireAuth)
+  router.get('/documents/status', allow('Borrower', 'Lender', 'Admin', 'Auditor'), documents.getStorageStatus)
+  router.post('/documents/upload', allow('Borrower', 'Admin'), handleDocumentUploadMiddleware, documents.uploadDocument)
+  router.get('/documents', allow('Borrower', 'Lender', 'Admin', 'Auditor'), documents.listDocuments)
+  router.get('/documents/:id/download', allow('Borrower', 'Lender', 'Admin'), documents.downloadDocument)
+  router.get('/documents/:id/verify', allow('Borrower', 'Lender', 'Admin', 'Auditor'), documents.verifyDocument)
+  router.get('/documents/:id', allow('Borrower', 'Lender', 'Admin', 'Auditor'), documents.getDocument)
+  router.delete('/documents/:id', allow('Borrower', 'Admin'), documents.archiveDocument)
+
   router.use('/support', requireAuth)
   router.get('/support', allow('Borrower', 'Admin'), listTickets)
   router.post('/support', allow('Borrower'), rateLimit({
