@@ -1,0 +1,10 @@
+{
+  "description": "A fintech lending platform for borrowers, lenders, and auditors to review illustrative AI credit-risk insights, assess loan affordability, and track lending records.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

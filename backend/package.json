@@ -1,0 +1,37 @@
+{
+  "name": "smartlend-api",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "dev": "node --env-file=.env --watch --import tsx src/server.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node --env-file=.env dist/server.js",
+    "provision-user": "node --env-file=.env --import tsx src/provision-user.ts",
+    "import-credit": "node --env-file=.env --import tsx src/import-credit.ts",
+    "test": "node --import tsx --test test/*.test.ts",
+    "verify": "pnpm build && pnpm test"
+  },
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "csv-parse": "^6.1.0",
+    "ethers": "^6.16.0",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.3.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.3.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/bcrypt": "^6.0.0",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^22.0.0",
+    "mongodb-memory-server": "^10.4.3",
+    "tsx": "^4.21.0",
+    "typescript": "^5.7.0"
+  }
+}
