@@ -23,6 +23,28 @@ const walletSchema = new Schema({
 })
 export const WalletChallenge = model('WalletChallenge', walletSchema)
 
+const explanationSchema = new Schema({
+  feature: { type: String, required: true },
+  label: { type: String, required: true },
+  value: { type: Number, required: true },
+  effect_pp: { type: Number, required: true },
+  importance: { type: Number, required: true },
+  direction: { type: String, enum: ['increases_risk', 'decreases_risk', 'neutral'], required: true },
+}, { _id: false })
+
+const riskAssessmentSchema = new Schema({
+  status: { type: String, enum: ['Pending', 'Completed', 'Failed'], default: 'Pending', required: true },
+  risk: { type: String, enum: ['Low', 'Medium', 'High'] },
+  probability: Number,
+  probabilityPercent: Number,
+  prediction: Number,
+  model: String,
+  explanations: { type: [explanationSchema], default: [] },
+  note: String,
+  error: String,
+  assessedAt: Date,
+}, { _id: false })
+
 const loanSchema = new Schema({
   borrower: { type: Schema.Types.ObjectId, required: true, ref: 'User' },
   name: { type: String, required: true },
@@ -45,6 +67,7 @@ const loanSchema = new Schema({
   disbursedAt: Date,
   outstanding: { type: Number, default: 0, min: 0 },
   repayments: { type: [new Schema({ requestId: { type: String, required: true }, amount: { type: Number, required: true }, date: { type: Date, required: true } }, { _id: false })], default: [] },
+  riskAssessment: { type: riskAssessmentSchema, default: () => ({ status: 'Pending', explanations: [] }) },
 }, { timestamps: true })
 loanSchema.index({ borrower: 1, _id: -1 })
 loanSchema.index({ status: 1, _id: -1 })

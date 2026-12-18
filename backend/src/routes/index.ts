@@ -4,7 +4,8 @@ import { rateLimit } from 'express-rate-limit'
 import { User } from '../models/index.js'
 import { createAuth, hashPassword, publicUser } from '../services/auth.js'
 import { challengeInput, loginInput, registerInput, signatureInput } from '../validators/index.js'
-import { decideLoan, disburseLoan, getLoan, listLoans, repayLoan, submitLoan } from '../controllers/loans.js'
+import { createLoanController } from '../controllers/loans.js'
+import { createAiController } from '../controllers/ai.js'
 import { createTicket, listTickets, replyToTicket } from '../controllers/support.js'
 import { ApiError } from '../utils/errors.js'
 import type { Config } from '../config/env.js'
@@ -12,6 +13,8 @@ import type { Config } from '../config/env.js'
 export function routes(config: Config) {
   const router = Router()
   const auth = createAuth(config)
+  const loans = createLoanController(config)
+  const ai = createAiController(config)
   const requireAuth = authenticate(auth)
   router.use('/auth', authLimit())
 
@@ -40,13 +43,16 @@ export function routes(config: Config) {
     res.json(auth.session(await auth.consume(nonce, signature, 'login')))
   })
 
+  router.get('/ai/health', requireAuth, allow('Lender', 'Admin', 'Auditor'), ai.checkHealth)
+
   router.use('/loans', requireAuth)
-  router.post('/loans', allow('Borrower'), submitLoan)
-  router.get('/loans', allow('Borrower', 'Lender', 'Admin', 'Auditor'), listLoans)
-  router.get('/loans/:id', allow('Borrower', 'Lender', 'Admin', 'Auditor'), getLoan)
-  router.patch('/loans/:id/decision', allow('Lender'), decideLoan)
-  router.post('/loans/:id/disburse', allow('Lender'), disburseLoan)
-  router.post('/loans/:id/repayments', allow('Borrower'), repayLoan)
+  router.post('/loans', allow('Borrower'), loans.submitLoan)
+  router.get('/loans', allow('Borrower', 'Lender', 'Admin', 'Auditor'), loans.listLoans)
+  router.get('/loans/:id', allow('Borrower', 'Lender', 'Admin', 'Auditor'), loans.getLoan)
+  router.post('/loans/:id/assess', allow('Borrower', 'Lender', 'Admin'), loans.assessLoan)
+  router.patch('/loans/:id/decision', allow('Lender'), loans.decideLoan)
+  router.post('/loans/:id/disburse', allow('Lender'), loans.disburseLoan)
+  router.post('/loans/:id/repayments', allow('Borrower'), loans.repayLoan)
   router.use('/support', requireAuth)
   router.get('/support', allow('Borrower', 'Admin'), listTickets)
   router.post('/support', allow('Borrower'), rateLimit({

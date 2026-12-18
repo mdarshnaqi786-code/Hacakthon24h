@@ -25,7 +25,15 @@ export async function api<T>(path: string, token?: string, method = 'GET', body?
 }
 export const errorText = (e: unknown) => e instanceof Error ? e.message : 'The request was unsuccessful.'
 export const appPayload = ({ occupation, employment, income, expense, debt, history, stability, amount, tenure, purpose }: Form) => ({ occupation, employment, income, expense, debt, history, stability, amount, tenure, purpose })
-export const toApp = (a: Application): Application => ({ ...a, docs: [], verified: false })
+export const toApp = (a: Application): Application => ({
+  ...a,
+  risk: a.risk ?? (a.riskAssessment?.status === 'Completed' ? a.riskAssessment.risk ?? undefined : undefined),
+  docs: [],
+  verified: false,
+})
+export async function reassessLoan(id: string, token: string) {
+  return api<{ loan: Application }>(`/loans/${encodeURIComponent(id)}/assess`, token, 'POST')
+}
 export async function loadLoans(token: string) {
   const rows: Application[] = []
   let before: string | null = null

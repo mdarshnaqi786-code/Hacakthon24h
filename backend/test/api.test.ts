@@ -159,3 +159,88 @@ test('authentication requests are rate-limited and return safe error envelopes',
   }
   assert(blocked)
 })
+test('AI service integration persists predictions on loan submit and supports retry after failure', async () => {
+  const { createServer } = await import('node:http')
+  let shouldFail = true
+  const aiServer = createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ status: 'ok', model_loaded: true, model_name: 'Random Forest' }))
+      return
+    }
+    if (req.url === '/predict' && req.method === 'POST') {
+      if (shouldFail) {
+        res.writeHead(503, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ detail: 'Model warming up' }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        probability: 0.245,
+        probability_percent: 24.5,
+        risk: 'Medium',
+        prediction: 0,
+        model: 'Random Forest',
+        explanations: [
+          { feature: 'DebtRatio', label: 'Debt ratio', value: 0.6635, effect_pp: 3.1, importance: 0.24, direction: 'increases_risk' },
+          { feature: 'MonthlyIncome', label: 'Monthly income', value: 52000, effect_pp: -1.8, importance: 0.19, direction: 'decreases_risk' },
+        ],
+        note: 'Model-derived statistical risk estimate.',
+      }))
+      return
+    }
+    res.writeHead(404).end()
+  })
+  await new Promise<void>(resolve => aiServer.listen(0, '127.0.0.1', resolve))
+  const aiAddr = aiServer.address()
+  assert(aiAddr && typeof aiAddr === 'object')
+  const aiApp = createApp({
+    MONGODB_URI: mongo.getUri(),
+    JWT_SECRET: secret,
+    HOST: '127.0.0.1',
+    PORT: 4000,
+    WEB_ORIGIN: 'http://localhost:8443',
+    TRUST_PROXY_HOPS: 0,
+    AI_SERVICE_URL: `http://127.0.0.1:${aiAddr.port}`,
+  }).listen(0, '127.0.0.1')
+  await new Promise<void>(resolve => aiApp.once('listening', resolve))
+  const appAddr = aiApp.address()
+  assert(appAddr && typeof appAddr === 'object')
+  const apiBase = `http://127.0.0.1:${appAddr.port}/api/v1`
+
+  try {
+    const borrowerUser = await User.create({ name: 'AI Borrower', email: 'ai-borrower@sample.test', passwordHash: await bcrypt.hash(password, 4), role: 'Borrower' })
+    const lenderUser = await User.create({ name: 'AI Lender', email: 'ai-lender@sample.test', passwordHash: await bcrypt.hash(password, 4), role: 'Lender' })
+    const borrowerToken = jwt.sign({}, secret, { subject: borrowerUser.id, issuer: 'smartlend-api', audience: 'smartlend-web', expiresIn: '15m' })
+    const lenderToken = jwt.sign({}, secret, { subject: lenderUser.id, issuer: 'smartlend-api', audience: 'smartlend-web', expiresIn: '15m' })
+
+    const createdRes = await fetch(`${apiBase}/loans`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${borrowerToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(financials),
+    })
+    assert.equal(createdRes.status, 201)
+    const created = await createdRes.json()
+    assert.equal(created.loan.riskAssessment.status, 'Failed')
+    assert.equal(created.loan.risk, undefined)
+
+    shouldFail = false
+    const retryRes = await fetch(`${apiBase}/loans/${created.loan.id}/assess`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${lenderToken}` },
+    })
+    assert.equal(retryRes.status, 200)
+    const retried = await retryRes.json()
+    assert.equal(retried.loan.riskAssessment.status, 'Completed')
+    assert.equal(retried.loan.risk, 'Medium')
+    assert.equal(retried.loan.riskAssessment.probabilityPercent, 24.5)
+    assert.equal(retried.loan.riskAssessment.explanations.length, 2)
+
+    const healthRes = await fetch(`${apiBase}/ai/health`, { headers: { Authorization: `Bearer ${lenderToken}` } })
+    assert.equal(healthRes.status, 200)
+    assert.equal((await healthRes.json()).model_loaded, true)
+  } finally {
+    await new Promise<void>((resolve, reject) => aiApp.close(err => err ? reject(err) : resolve()))
+    await new Promise<void>((resolve, reject) => aiServer.close(err => err ? reject(err) : resolve()))
+  }
+})

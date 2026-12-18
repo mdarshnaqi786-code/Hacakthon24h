@@ -23,7 +23,27 @@ export const stamp = (d: string) => new Intl.DateTimeFormat('en-IN', { dateStyle
 export const money = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`
 export type Form = { name: string; email: string; occupation: string; employment: string; income: number; expense: number; debt: number; history: string; stability: string; amount: number; tenure: number; purpose: string }
 export const sample: Form = { name: 'Aarav Sharma', email: 'aarav@example.test', occupation: 'Technology', employment: 'Salaried', income: 52000, expense: 27000, debt: 7500, history: 'One 30–59 day late payment', stability: 'Stable', amount: 100000, tenure: 12, purpose: 'Personal expenses' }
-export type Application = Form & { id: string; date: string; status: Status; risk?: Risk; verified: boolean; docs: string[]; reason?: string; approved: number; disbursed: number; outstanding: number; repayments: { amount: number; date: string }[]; recommendation?: ReturnType<typeof affordability>; schedule?: { paidThisMonth: number; remainingThisMonth: number; nextDueDate: string | null; nextDueAmount: number; overdue: boolean } | null }
+export type RiskExplanation = {
+  feature: string
+  label: string
+  value: number
+  effect_pp: number
+  importance: number
+  direction: 'increases_risk' | 'decreases_risk' | 'neutral'
+}
+export type RiskAssessment = {
+  status: 'Pending' | 'Completed' | 'Failed'
+  risk?: Risk | null
+  probability?: number | null
+  probabilityPercent?: number | null
+  prediction?: number | null
+  model?: string | null
+  explanations: RiskExplanation[]
+  note?: string | null
+  error?: string | null
+  assessedAt?: string | null
+}
+export type Application = Form & { id: string; date: string; status: Status; risk?: Risk; riskAssessment?: RiskAssessment; verified: boolean; docs: string[]; reason?: string; approved: number; disbursed: number; outstanding: number; repayments: { amount: number; date: string }[]; recommendation?: ReturnType<typeof affordability>; schedule?: { paidThisMonth: number; remainingThisMonth: number; nextDueDate: string | null; nextDueAmount: number; overdue: boolean } | null }
 export const initialApps: Application[] = [
   { ...sample, id: 'SL-1042', date: dateAt(), risk: 'Medium', status: 'Pending', verified: true, docs: ['Demo income proof.pdf'], approved: 0, disbursed: 0, outstanding: 0, repayments: [] },
   { ...sample, id: 'SL-1038', date: dateAt(-14), risk: 'Low', name: 'Aarav Sharma', amount: 45000, status: 'Approved', verified: true, docs: [], approved: 45000, disbursed: 45000, outstanding: 35000, repayments: [{ amount: 10000, date: dateAt(-2) }] },

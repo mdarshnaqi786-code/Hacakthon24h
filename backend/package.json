@@ -10,7 +10,7 @@
     "provision-user": "node --env-file=.env --import tsx src/provision-user.ts",
     "import-credit": "node --env-file=.env --import tsx src/import-credit.ts",
     "test": "node --import tsx --test test/*.test.ts",
-    "verify": "pnpm build && pnpm test"
+    "verify": "npm run build && npm test"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

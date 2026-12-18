@@ -9,7 +9,8 @@ async function run() {
   const path = process.argv[2]
   if (!path) throw new Error('Pass the Kaggle cs-training.csv path.')
   await connectDatabase(loadConfig().MONGODB_URI)
-  const records = mongoose.connection.db!.collection<{ _id: string }>('kaggle_credit_training')
+  const collectionName = process.env.COLLECTION_NAME?.trim() || 'credit_risk_training'
+  const records = mongoose.connection.db!.collection<{ _id: string }>(collectionName)
   const input = createReadStream(path)
   const csv = parse({ bom: true, columns(headers: string[]) {
     if (!fields.every(f => headers.includes(f))) throw new Error('CSV does not contain the expected training headers.')
