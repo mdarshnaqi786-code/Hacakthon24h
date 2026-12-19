@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { features, scenarios, sample, initialApps, initialEvents, affordability, addEvent, integrity, demoHash, money, dateAt, dateLabel, stamp, RISK_CLASSES, REPAYMENT_HISTORY_OPTIONS, INCOME_STABILITY_OPTIONS, PREVIOUS_DEFAULT_OPTIONS, DEFAULT_BENCHMARK_APR_PERCENT, DATASET_VERSION, SYNTHETIC_DISCLAIMER, computePreviewRatios, formatFeatureValue } from './demo'
 import type { Role, Risk, RiskExplanation, Application, Status, Form, ClassProbabilities } from './demo'
-import { api, connected, loadLoans, restoreSession, logoutSession, listUsers, createUserAccount, updateUserAccount, listProducts, createLoanProduct, updateLoanProduct, getLoanBlockchain, listAuditLogs, getAuditLog, verifyAuditLedger, getAuditLedgerStatus, getDocumentStorageStatus, listDocuments, uploadDocument, downloadDocument, verifyDocument, archiveDocument, validateClientDocumentFile, getAiMetrics, DOCUMENT_CATEGORIES, ALLOWED_DOCUMENT_EXTENSIONS, toApp, appPayload, walletAuth, errorText, RequestError } from './api'
+import { api, connected, loadLoans, restoreSession, logoutSession, listUsers, createUserAccount, createLenderAccount, resetLenderPassword, changePassword, updateUserAccount, listProducts, createLoanProduct, updateLoanProduct, getLoanBlockchain, listAuditLogs, getAuditLog, verifyAuditLedger, getAuditLedgerStatus, getDocumentStorageStatus, listDocuments, uploadDocument, downloadDocument, verifyDocument, archiveDocument, validateClientDocumentFile, safeGatewayHref, getAiMetrics, DOCUMENT_CATEGORIES, ALLOWED_DOCUMENT_EXTENSIONS, toApp, appPayload, walletAuth, errorText, RequestError } from './api'
 import type { AiMetricsResponse, AuditLogEntry, AuditStatusResponse, AuditVerificationResponse, DocumentCategory, DocumentRecord, DocumentStorageStatus, DocumentVerificationResult, LoanBlockchainResponse, LoanProduct, Session, SessionUser, Ticket } from './api'
 
 const paths: Record<string, string> = {
@@ -246,9 +246,9 @@ function Auth({ mode, setMode, enter, onSession, users, back }: { mode: string; 
   async function signIn(action: () => Promise<Session>, successMessage?: string) {
     setBusy(true); setError(''); setSuccess('')
     try {
-      const session = await action()
+      const result = await action()
       if (successMessage) setSuccess(successMessage)
-      onSession(session)
+      onSession(result)
     } catch (e) { setError(errorText(e)) } finally { setBusy(false) }
   }
   function submit(e: FormEvent<HTMLFormElement>) {
@@ -268,7 +268,7 @@ function Auth({ mode, setMode, enter, onSession, users, back }: { mode: string; 
       if (passwordValue !== confirmValue) { setError('Password and confirm password must match.'); return }
       if (registerRole !== 'Borrower') { setError('Public registration only allows Borrower accounts. Select Borrower or sign in with an authorized staff account.'); return }
       if (connected) {
-        void signIn(() => api('/auth/register', undefined, 'POST', { name: nameValue, email: emailValue, phone: phoneValue, password: passwordValue, role: 'Borrower' }), 'Borrower account created. Redirecting to your dashboard…')
+        void signIn(() => api<Session>('/auth/register', undefined, 'POST', { name: nameValue, email: emailValue, phone: phoneValue, password: passwordValue, role: 'Borrower' }), 'Borrower account created. Redirecting to your dashboard…')
       } else {
         setSuccess('Borrower account registered in demo workspace. Redirecting…')
         enter('Borrower', nameValue, emailValue)
@@ -278,7 +278,7 @@ function Auth({ mode, setMode, enter, onSession, users, back }: { mode: string; 
     if (!passwordValue) { setError('Enter your password.'); return }
     if (!loginRole) { setError('Please select your role before signing in.'); return }
     if (connected) {
-      void signIn(() => api('/auth/login', undefined, 'POST', { email: emailValue, password: passwordValue, role: loginRole }))
+      void signIn(() => api<Session>('/auth/login', undefined, 'POST', { email: emailValue, password: passwordValue, role: loginRole }))
     } else {
       const matched = users.find(u => u.email.toLowerCase() === emailValue)
       if (matched && matched.role !== loginRole) {
@@ -288,7 +288,7 @@ function Auth({ mode, setMode, enter, onSession, users, back }: { mode: string; 
       enter(loginRole, undefined, emailValue)
     }
   }
-  return <main className="mx-auto max-w-lg px-5 py-10"><button onClick={back} className="mb-6 min-h-11 text-brand">← Back to home</button><Card className="p-6 sm:p-8"><Logo/><div className="mt-6"><Intro title={register ? 'Create a FinTrust account' : 'Sign in to FinTrust'} desc={connected ? 'Use synthetic values only. Your credentials and selected role are verified on the server.' : 'Demo workspace preview. Connect the backend API to authenticate persisted MongoDB accounts.'} /></div><Notice>{register ? 'Public registration creates Borrower accounts only. Lender, Admin, and Auditor accounts are provisioned by an Administrator.' : connected ? 'Sign in with your email, password, and assigned role. You will be redirected to your verified role dashboard.' : 'Enter your demo credentials and select your role to preview or connect VITE_API_BASE_URL for live authentication.'}</Notice><form className="mt-5 grid gap-4" noValidate onSubmit={submit}>
+  return <main className="mx-auto max-w-lg px-5 py-10"><button onClick={back} className="mb-6 min-h-11 text-brand">← Back to home</button><Card className="p-6 sm:p-8"><div className="flex flex-wrap items-center justify-between gap-2"><Logo/><Badge tone={connected ? 'green' : 'amber'}>{connected ? 'Live MongoDB API' : 'Demo Mode (In-Memory)'}</Badge></div><div className="mt-6"><Intro title={register ? 'Create a FinTrust account' : 'Sign in to FinTrust'} desc={connected ? 'Use synthetic values only. Accounts and loans are saved directly to MongoDB.' : 'Demo workspace preview — no backend API connected. Accounts and loans are stored only in browser memory.'} /></div><Notice>{register ? 'Public registration creates Borrower accounts only. Lender, Admin, and Auditor accounts are provisioned by an Administrator.' : connected ? 'Sign in with your registered email, password, and matching role.' : 'Set VITE_API_BASE_URL=/api/v1 and start the backend to persist accounts and loans to MongoDB Atlas.'}</Notice><form className="mt-5 grid gap-4" noValidate onSubmit={submit}>
     {register && <Field label="Full name"><input name="name" className={fieldClass} required placeholder="Sample full name"/></Field>}
     <Field label="Email address"><input name="email" type="email" className={fieldClass} required placeholder="name@example.test" defaultValue={connected ? '' : 'aarav@example.test'}/></Field>
     {register && <Field label="Phone number (synthetic/demo)"><input name="phone" type="tel" className={fieldClass} required placeholder="+91 98000 00001"/></Field>}
@@ -967,7 +967,14 @@ function Documents({
   const [archiveTarget, setArchiveTarget] = useState<DocumentRecord | null>(null)
   const [archiveReason, setArchiveReason] = useState('')
   const [unpinRequested, setUnpinRequested] = useState(false)
+  const [compareAId, setCompareAId] = useState('')
+  const [compareBId, setCompareBId] = useState('')
+  const [demoSlotBusy, setDemoSlotBusy] = useState<'A' | 'B' | null>(null)
+  const [demoSlotCategory, setDemoSlotCategory] = useState<DocumentCategory>('Bank Statement')
+  const [demoSlotError, setDemoSlotError] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const demoAInputRef = useRef<HTMLInputElement>(null)
+  const demoBInputRef = useRef<HTMLInputElement>(null)
 
   const canUpload = role === 'Borrower' || role === 'Admin'
   const canDownload = role !== 'Auditor'
@@ -1109,6 +1116,39 @@ function Documents({
       setActionNotice({ ok: false, text: errorText(e) })
     } finally {
       setWorkingId(null)
+    }
+  }
+
+  async function handleDemoScenarioUpload(slot: 'A' | 'B', file: File | null) {
+    if (!token || !file) return
+    const validationErr = validateClientDocumentFile(file)
+    if (validationErr) {
+      setDemoSlotError(validationErr)
+      return
+    }
+    setDemoSlotBusy(slot)
+    setDemoSlotError('')
+    setActionNotice(null)
+    try {
+      const { document } = await uploadDocument(token, file, {
+        documentType: demoSlotCategory,
+      })
+      if (slot === 'A') {
+        setCompareAId(document.documentId)
+        if (demoAInputRef.current) demoAInputRef.current.value = ''
+      } else {
+        setCompareBId(document.documentId)
+        if (demoBInputRef.current) demoBInputRef.current.value = ''
+      }
+      setActionNotice({
+        ok: true,
+        text: `Scenario ${slot} (${document.documentName}) encrypted with AES-256-GCM and pinned to IPFS. CID: ${document.ipfsCid}`,
+      })
+      await refreshLiveDocs()
+    } catch (e) {
+      setDemoSlotError(errorText(e))
+    } finally {
+      setDemoSlotBusy(null)
     }
   }
 
@@ -1377,6 +1417,176 @@ function Documents({
 
     {actionNotice && <div className="mb-5"><Notice kind={actionNotice.ok ? 'success' : 'error'}>{actionNotice.text}</Notice></div>}
 
+    {(() => {
+      const activeDocs = records.filter(d => !d.archived)
+      const docA = activeDocs.find(d => d.documentId === compareAId) ?? activeDocs[1] ?? activeDocs[0] ?? null
+      const docB = activeDocs.find(d => d.documentId === compareBId) ?? (docA && activeDocs[0]?.documentId !== docA.documentId ? activeDocs[0] : null)
+      const cidChanged = docA && docB ? docA.ipfsCid !== docB.ipfsCid : null
+      const originalHashChanged = docA && docB ? docA.originalFileHash !== docB.originalFileHash : null
+      const encryptedHashChanged = docA && docB ? docA.encryptedFileHash !== docB.encryptedFileHash : null
+      const renderDocCard = (label: string, doc: DocumentRecord | null, slot: 'A' | 'B') => {
+        const href = safeGatewayHref(doc?.gatewayUrl)
+        return (
+          <div className="rounded-lg border border-line bg-slate-50/50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-sm text-ink">{label}</strong>
+              {doc ? (
+                <Badge tone={doc.verificationStatus === 'Verified' ? 'green' : doc.verificationStatus === 'Failed' ? 'red' : 'amber'}>
+                  {doc.verificationStatus === 'Verified' ? 'Integrity verified' : doc.verificationStatus}
+                </Badge>
+              ) : (
+                <Badge tone="slate">Not uploaded</Badge>
+              )}
+            </div>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <Field label="Select existing document">
+                <select
+                  className={fieldClass}
+                  value={doc?.documentId ?? ''}
+                  onChange={e => slot === 'A' ? setCompareAId(e.target.value) : setCompareBId(e.target.value)}
+                >
+                  <option value="">Choose uploaded record…</option>
+                  {activeDocs.map(d => (
+                    <option key={d.documentId} value={d.documentId}>
+                      {d.documentType} · {d.documentName} ({shortHash(d.ipfsCid, 6, 4)})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {canUpload && (
+                <Field label={`Upload new file for Scenario ${slot}`}>
+                  <input
+                    ref={slot === 'A' ? demoAInputRef : demoBInputRef}
+                    type="file"
+                    accept={ALLOWED_DOCUMENT_EXTENSIONS.join(',')}
+                    className={fieldClass}
+                    disabled={demoSlotBusy !== null || (storageStatus ? !storageStatus.storageReady : false)}
+                    onChange={e => void handleDemoScenarioUpload(slot, e.target.files?.[0] ?? null)}
+                  />
+                </Field>
+              )}
+            </div>
+            {demoSlotBusy === slot && <p className="mt-2 text-xs font-medium text-brand">Encrypting with AES-256-GCM and pinning to Pinata IPFS…</p>}
+            {doc ? (
+              <dl className="mt-3 space-y-1.5 text-xs">
+                <div className="flex justify-between gap-3"><dt className="shrink-0 text-muted">Original filename</dt><dd className="break-all text-right font-medium text-ink">{doc.documentName}</dd></div>
+                <div className="flex justify-between gap-3"><dt className="shrink-0 text-muted">Original SHA-256</dt><dd className="break-all text-right font-mono text-[11px]">{shortHash(doc.originalFileHash, 12, 8)}</dd></div>
+                <div className="flex justify-between gap-3"><dt className="shrink-0 text-muted">Encryption algorithm</dt><dd className="text-right font-semibold text-emerald-800">{doc.encryptionAlgorithm.toUpperCase()}</dd></div>
+                <div className="flex justify-between gap-3"><dt className="shrink-0 text-muted">Encryption status</dt><dd className="text-right font-medium text-emerald-800">{doc.encryptionStatus || 'Encrypted (AES-256-GCM)'}</dd></div>
+                <div className="flex justify-between gap-3"><dt className="shrink-0 text-muted">Encrypted SHA-256</dt><dd className="break-all text-right font-mono text-[11px]">{shortHash(doc.encryptedFileHash, 12, 8)}</dd></div>
+                <div className="flex items-start justify-between gap-3">
+                  <dt className="shrink-0 text-muted">IPFS CID</dt>
+                  <dd className="break-all text-right font-mono text-[11px] text-blue-800">
+                    {shortHash(doc.ipfsCid, 10, 6)}{' '}
+                    <button type="button" className="font-sans font-semibold text-brand hover:underline" onClick={() => void copyText('IPFS CID', doc.ipfsCid)}>Copy</button>
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="shrink-0 text-muted">IPFS gateway link</dt>
+                  <dd className="text-right">
+                    {href ? (
+                      <a href={href} target="_blank" rel="noopener noreferrer" className="font-semibold text-brand hover:underline">Open encrypted payload ↗</a>
+                    ) : (
+                      <span className="text-muted">Unavailable</span>
+                    )}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3"><dt className="shrink-0 text-muted">Upload timestamp</dt><dd className="text-right font-medium text-ink">{stamp(doc.uploadedAt)}</dd></div>
+                <div className="flex justify-between gap-3">
+                  <dt className="shrink-0 text-muted">Blockchain tx reference</dt>
+                  <dd className="break-all text-right font-mono text-[11px] text-ink">{doc.blockchainTransactionHash || 'Not recorded'}</dd>
+                </div>
+                <div className="flex flex-wrap gap-3 pt-2">
+                  <button type="button" className="font-semibold text-brand hover:underline" onClick={() => setSelectedMeta(doc)}>Full Hashes</button>
+                  <button type="button" disabled={workingId === doc.documentId} className="font-semibold text-brand hover:underline disabled:opacity-50" onClick={() => void handleLiveVerify(doc)}>
+                    {workingId === doc.documentId ? 'Verifying…' : 'Verify on IPFS'}
+                  </button>
+                </div>
+              </dl>
+            ) : (
+              <p className="mt-3 text-xs text-muted">Upload a real masked sample file or select an existing uploaded record above.</p>
+            )}
+          </div>
+        )
+      }
+
+      return (
+        <Card className="my-5 p-5 sm:p-6">
+          <Heading
+            title="Security Implementation & CID Change Demo"
+            desc="Upload an original file (Scenario A) and a modified version (Scenario B), or pick two existing records, to inspect real AES-256-GCM encryption, SHA-256 hashes, Pinata IPFS CIDs, and gateway links."
+            aside={canUpload ? (
+              <select
+                aria-label="Document category for comparison uploads"
+                className="min-h-10 rounded-lg border border-line bg-white px-2.5 text-sm"
+                value={demoSlotCategory}
+                onChange={e => setDemoSlotCategory(e.target.value as DocumentCategory)}
+              >
+                {DOCUMENT_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            ) : undefined}
+          />
+          <div className="mt-4">
+            <Notice>
+              <strong>Random-IV Behavior (AES-256-GCM):</strong> Every upload generates a fresh random 12-byte initialization vector (IV) and HKDF-derived per-document key before pinning to Pinata IPFS. Because of the random IV, <strong>even uploading the exact same file twice</strong> produces different encrypted bytes and a different IPFS CID. Compare the <strong>Original File SHA-256</strong> hash to prove whether the source file actually changed, and the <strong>Encrypted SHA-256 / CID</strong> to verify the exact pinned ciphertext.
+            </Notice>
+          </div>
+          {demoSlotError && <div className="mt-4"><Notice kind="error">{demoSlotError}</Notice></div>}
+          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            {renderDocCard('Scenario A · Original Document', docA, 'A')}
+            {renderDocCard('Scenario B · Modified Document', docB, 'B')}
+          </div>
+          <div className="mt-5 overflow-hidden rounded-lg border border-line">
+            <Table
+              columns={['Feature', 'Original Document (A)', 'Modified Document (B)', 'Result']}
+              rows={[
+                [
+                  <strong>Original filename</strong>,
+                  docA ? <span className="break-all text-xs">{docA.documentName}</span> : '—',
+                  docB ? <span className="break-all text-xs">{docB.documentName}</span> : '—',
+                  docA && docB ? (docA.documentName === docB.documentName ? 'Same name' : 'Different name') : '—',
+                ],
+                [
+                  <strong>Original SHA-256 hash</strong>,
+                  docA ? <code className="break-all text-[11px]">{shortHash(docA.originalFileHash, 12, 8)}</code> : '—',
+                  docB ? <code className="break-all text-[11px]">{shortHash(docB.originalFileHash, 12, 8)}</code> : '—',
+                  originalHashChanged === null ? 'Select 2 docs' : <Badge tone={originalHashChanged ? 'amber' : 'blue'}>{originalHashChanged ? 'Changed (source edited)' : 'Identical source'}</Badge>,
+                ],
+                [
+                  <strong>Encryption</strong>,
+                  docA ? <span className="text-xs font-semibold text-emerald-800">{docA.encryptionAlgorithm.toUpperCase()}</span> : '—',
+                  docB ? <span className="text-xs font-semibold text-emerald-800">{docB.encryptionAlgorithm.toUpperCase()}</span> : '—',
+                  docA && docB ? 'Random 12-byte IV per upload' : '—',
+                ],
+                [
+                  <strong>Encrypted SHA-256 hash</strong>,
+                  docA ? <code className="break-all text-[11px]">{shortHash(docA.encryptedFileHash, 12, 8)}</code> : '—',
+                  docB ? <code className="break-all text-[11px]">{shortHash(docB.encryptedFileHash, 12, 8)}</code> : '—',
+                  encryptedHashChanged === null ? 'Select 2 docs' : <Badge tone={encryptedHashChanged ? 'amber' : 'green'}>{encryptedHashChanged ? 'Different ciphertext' : 'Same ciphertext'}</Badge>,
+                ],
+                [
+                  <strong>IPFS CID</strong>,
+                  docA ? <code className="break-all text-[11px] text-blue-800">{shortHash(docA.ipfsCid, 10, 6)}</code> : '—',
+                  docB ? <code className="break-all text-[11px] text-blue-800">{shortHash(docB.ipfsCid, 10, 6)}</code> : '—',
+                  cidChanged === null ? 'Select 2 docs' : <Badge tone={cidChanged ? 'green' : 'slate'}>{cidChanged ? 'Different CIDs' : 'Same CID'}</Badge>,
+                ],
+                [
+                  <strong>CID changed?</strong>,
+                  docA ? (safeGatewayHref(docA.gatewayUrl) ? <a href={safeGatewayHref(docA.gatewayUrl)!} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold text-brand hover:underline">Gateway A ↗</a> : '—') : '—',
+                  docB ? (safeGatewayHref(docB.gatewayUrl) ? <a href={safeGatewayHref(docB.gatewayUrl)!} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold text-brand hover:underline">Gateway B ↗</a> : '—') : '—',
+                  cidChanged === null
+                    ? 'Upload or select two documents'
+                    : cidChanged
+                      ? (originalHashChanged ? 'Yes (modified file + random IV)' : 'Yes (same source file, random IV)')
+                      : 'No',
+                ],
+              ]}
+            />
+          </div>
+        </Card>
+      )
+    })()}
+
     <Card className="overflow-hidden">
       <div className="grid gap-3 border-b border-line p-5 sm:grid-cols-3">
         <Field label="Filter by document type">
@@ -1452,7 +1662,7 @@ function Documents({
             ['Uploaded At', stamp(selectedMeta.uploadedAt)],
             ['Integrity Status', selectedMeta.verificationStatus === 'Verified' ? 'Integrity verified (not ID authenticity)' : selectedMeta.verificationStatus],
             ['Last Verified', selectedMeta.lastVerifiedAt ? stamp(selectedMeta.lastVerifiedAt) : 'Not verified yet'],
-            ...(selectedMeta.blockchainTransactionHash ? [['On-Chain Reference Tx', selectedMeta.blockchainTransactionHash]] : []),
+            ['On-Chain Reference Tx', selectedMeta.blockchainTransactionHash || 'Not recorded'],
             ...(selectedMeta.lastVerificationError ? [['Last Verification Error', selectedMeta.lastVerificationError]] : []),
           ].map(([k, v]) => (
             <div key={k}>
@@ -1464,6 +1674,16 @@ function Documents({
             <dt className="text-muted">IPFS CID</dt>
             <dd className="break-all font-mono text-xs text-blue-800">{selectedMeta.ipfsCid}</dd>
           </div>
+          {safeGatewayHref(selectedMeta.gatewayUrl) && (
+            <div>
+              <dt className="text-muted">IPFS Gateway Link</dt>
+              <dd>
+                <a href={safeGatewayHref(selectedMeta.gatewayUrl)!} target="_blank" rel="noopener noreferrer" className="break-all text-xs font-semibold text-brand hover:underline">
+                  {safeGatewayHref(selectedMeta.gatewayUrl)} ↗
+                </a>
+              </dd>
+            </div>
+          )}
           <div>
             <dt className="text-muted">Original File SHA-256</dt>
             <dd className="break-all font-mono text-xs">{selectedMeta.originalFileHash}</dd>
@@ -1810,7 +2030,7 @@ function Reports({ apps, token }: { apps: Application[]; token?: string }) {
     <div className="mt-5 grid gap-5 sm:grid-cols-2">{summary.map(g => <Card key={g.title} className="p-5"><Heading title={g.title} desc="Active workspace application data"/><div className="mt-4 grid gap-3">{g.rows.map((r, i) => <div key={r.label}><div className="mb-1 flex justify-between gap-3"><span>{r.label}</span><strong>{r.count}</strong></div><div className="h-2 rounded-full bg-slate-100"><div className={`h-full rounded-full ${i % 2 ? 'bg-teal-600' : 'bg-brand'}`} style={{ width: `${100 * r.count / Math.max(1, ...g.rows.map(x => x.count))}%` }}/></div></div>)}</div></Card>)}</div>
   </>
 }
-type DemoUser = { id?: string; name: string; email: string; phone?: string | null; role: Role; enabled: boolean }
+type DemoUser = { id?: string; name: string; email: string; phone?: string | null; role: Role; enabled: boolean; mustChangePassword?: boolean }
 const initialUsers: DemoUser[] = [
   { name: sample.name, email: sample.email, role: 'Borrower', enabled: true },
   { name: 'Meera Patel', email: 'meera@example.test', role: 'Borrower', enabled: true },
@@ -1872,7 +2092,7 @@ function WorkspaceOverview({ role, apps, events, auditLogs = [], auditStatus, us
         ['Ledger integrity', <span className="text-lg">{connected ? liveLedgerStatus : (events.every((_, i) => integrity(events, i).valid) ? 'Verified' : 'Alert')}</span>, 'chain'],
       ]
     : [['Total applications', apps.length, 'file'], ...statusCards(apps).filter(([s]) => role === 'Lender' || s !== 'Rejected').map(([s, n]): [string, ReactNode, string] => [`${s} applications`, n, s === 'Pending' ? 'clock' : 'shield']), [role === 'Borrower' ? 'Outstanding balance' : 'Simulated disbursement', money(role === 'Borrower' ? outstanding : disbursed), 'wallet']]
-  return <><Intro title={`${role === 'Admin' ? 'Administrator' : role} Dashboard`} desc={role === 'Borrower' ? 'Track your synthetic applications, credit insights and repayments.' : 'Monitor lending operations and activity in this workspace.'} actions={<Button onClick={() => go(role === 'Borrower' ? 'apply' : role === 'Lender' ? 'applications' : 'users')}>{role === 'Borrower' ? 'Apply for New Loan' : role === 'Lender' ? 'View Applications' : 'Manage Users & Roles'} <Icon name="arrow" size={16}/></Button>}/>
+  return <><Intro title={`${role === 'Admin' ? 'Administrator' : role} Dashboard`} desc={role === 'Borrower' ? 'Track your synthetic applications, credit insights and repayments.' : 'Monitor lending operations and activity in this workspace.'} actions={<div className="flex flex-wrap gap-2">{role === 'Admin' && <Button kind="secondary" onClick={() => go('users')}>Create Lender Account</Button>}<Button onClick={() => go(role === 'Borrower' ? 'apply' : role === 'Lender' ? 'applications' : 'users')}>{role === 'Borrower' ? 'Apply for New Loan' : role === 'Lender' ? 'View Applications' : 'Manage Users & Roles'} <Icon name="arrow" size={16}/></Button></div>}/>
     <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{data.map(([title, value, icon], i) => <Metric key={title} title={title} value={value} detail={connected ? 'Live workspace' : 'Demo workspace'} icon={icon} color={['blue', 'amber', 'teal', 'violet'][i % 4]}/>)}</div>
     {role === 'Lender' ? <Applications apps={apps} select={open}/> : <div className="grid gap-5 lg:grid-cols-2">{role === 'Borrower' && last && <Card className="p-5"><Heading title="Latest Application" aside={<Badge tone={tone(last.status)}>{last.status}</Badge>}/><p className="mt-3">{last.id} · {money(last.amount)} · {dateLabel(last.date)}</p><p className="mt-2 text-muted">Risk scenario: {last.risk ?? (last.riskAssessment?.status === 'Failed' ? 'Assessment failed (retry available)' : 'Not assessed')}</p><div className="my-5 border-t border-line pt-4"><Heading title="Repayment Overview" desc={`${money(disbursed - outstanding)} repaid of ${money(disbursed)} in simulated principal.`}/><Bars data={[['Outstanding principal', outstanding], ['Repaid principal', disbursed - outstanding]]}/></div><Button onClick={() => go('loans')}>Track My Loans</Button></Card>}<Card className="p-5"><Heading title="Recent Activity" desc={connected ? 'Latest tamper-evident audit ledger records' : 'Events recorded during the lending demo'} aside={connected ? <button className="min-h-11 text-sm font-semibold text-brand" onClick={() => go('ledger')}>Open Ledger</button> : undefined}/>{connected ? (auditLogs.length ? <ol className="mt-4 space-y-4">{auditLogs.slice(0, 6).map(entry => <li key={entry.id} className="flex gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-brand"><Icon name={entry.action.includes('FAILED') ? 'info' : 'history'} size={17}/></span><div className="min-w-0"><strong>{formatAuditAction(entry.action)}</strong><p className="mt-1 truncate text-muted">#{entry.sequenceNumber} · {entry.entityType} ({shortHash(entry.entityId, 8, 4)}) · {stamp(entry.timestamp)}</p></div></li>)}</ol> : <p className="mt-4 text-muted">No recent audit records yet.</p>) : <ol className="mt-4 space-y-4">{events.slice(-6).reverse().map(e => <li key={e.id} className="flex gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-brand"><Icon name={e.ok ? 'history' : 'info'} size={17}/></span><div><strong>{e.action}</strong><p className="mt-1 text-muted">{e.loan} · {stamp(e.date)}</p></div></li>)}</ol>}</Card></div>}
   </>
@@ -1939,19 +2159,170 @@ function Support({ token, admin }: { token: string; admin: boolean }) {
     <div className="grid gap-4">{tickets.map(t => <Card key={t.id} className="p-5"><Heading title={t.subject} desc={dateLabel(t.createdAt)} aside={<Badge tone={t.reply ? 'green' : 'amber'}>{t.reply ? 'Answered' : 'Open'}</Badge>}/><p className="my-3 whitespace-pre-wrap break-words">{t.message}</p>{t.reply ? <Notice><strong>Customer care: </strong>{t.reply}</Notice> : admin && <form className="grid gap-2" onSubmit={e => void send(e, t)}><Field label="Response"><textarea name="reply" maxLength={2000} required className={fieldClass}/></Field><div><Button type="submit" disabled={busy}>Send Response</Button></div></form>}</Card>)}</div>
     {!tickets.length && !busy && !error && <Card className="p-5"><Heading title="No tickets yet"/></Card>}{cursor && <div className="mt-4"><Button kind="secondary" disabled={busy} onClick={() => void refresh(cursor)}>Load More Tickets</Button></div>}</>}</>
 }
+function ChangePasswordScreen({ session, onChanged, onLogout }: { session: Session; onChanged: (s: Session) => void; onLogout: () => void }) {
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showPasswords, setShowPasswords] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    setError('')
+    if (!currentPassword) { setError('Enter the temporary password provided by your Administrator.'); return }
+    if (newPassword.length < 12) { setError('New password must be at least 12 characters long.'); return }
+    if (newPassword === currentPassword) { setError('New password must be different from your temporary password.'); return }
+    if (newPassword !== confirmPassword) { setError('New password and confirmation must match.'); return }
+    setBusy(true)
+    try {
+      const updated = await changePassword(session.accessToken, { currentPassword, newPassword })
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      onChanged(updated)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <main className="mx-auto max-w-lg px-5 py-12">
+      <Card className="p-6 sm:p-8">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Logo/>
+          <Badge tone="amber">Password Change Required</Badge>
+        </div>
+        <div className="mt-6">
+          <Intro
+            title="Set Your New Password"
+            desc={`Signed in as ${session.user.email} (${session.user.role}). You must replace your temporary password before accessing the dashboard.`}
+          />
+        </div>
+        <Notice>Choose a strong password with at least 12 characters. Your dashboard and API access remain locked until this step is completed.</Notice>
+        <form className="mt-5 grid gap-4" noValidate onSubmit={e => void submit(e)}>
+          <Field label="Current temporary password">
+            <input
+              type={showPasswords ? 'text' : 'password'}
+              className={fieldClass}
+              value={currentPassword}
+              onChange={e => setCurrentPassword(e.target.value)}
+              placeholder="Enter temporary password"
+              autoComplete="current-password"
+              required
+            />
+          </Field>
+          <Field label="New password (minimum 12 characters)">
+            <input
+              type={showPasswords ? 'text' : 'password'}
+              className={fieldClass}
+              value={newPassword}
+              onChange={e => setNewPassword(e.target.value)}
+              placeholder="Minimum 12 characters"
+              autoComplete="new-password"
+              minLength={12}
+              required
+            />
+          </Field>
+          <Field label="Confirm new password">
+            <input
+              type={showPasswords ? 'text' : 'password'}
+              className={fieldClass}
+              value={confirmPassword}
+              onChange={e => setConfirmPassword(e.target.value)}
+              placeholder="Re-enter new password"
+              autoComplete="new-password"
+              minLength={12}
+              required
+            />
+          </Field>
+          <label className="flex min-h-9 items-center gap-2 text-sm text-muted">
+            <input type="checkbox" checked={showPasswords} onChange={e => setShowPasswords(e.target.checked)}/>
+            Show passwords
+          </label>
+          {error && <Notice kind="error">{error}</Notice>}
+          <div className="flex flex-wrap gap-3">
+            <Button type="submit" disabled={busy}>{busy ? 'Updating Password…' : 'Update Password & Continue'}</Button>
+            <Button kind="secondary" onClick={onLogout}>Sign Out</Button>
+          </div>
+        </form>
+      </Card>
+    </main>
+  )
+}
 function AdminUsers({ users, setUsers, token, onApiError }: { users: DemoUser[]; setUsers: (u: DemoUser[] | ((prev: DemoUser[]) => DemoUser[])) => void; token?: string; onApiError: (e: unknown) => void }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
+  const [lenderBusy, setLenderBusy] = useState(false)
+  const [lenderErr, setLenderErr] = useState('')
+  const [lenderName, setLenderName] = useState('')
+  const [lenderEmail, setLenderEmail] = useState('')
+  const [lenderPhone, setLenderPhone] = useState('')
+  const [lenderTempPassword, setLenderTempPassword] = useState('')
+  const [oneTimeCreds, setOneTimeCreds] = useState<{ title: string; email: string; tempPassword: string } | null>(null)
+  const [copyNote, setCopyNote] = useState('')
+  const [resetTarget, setResetTarget] = useState<DemoUser | null>(null)
+  const [resetTempPassword, setResetTempPassword] = useState('')
+  const [resetBusy, setResetBusy] = useState(false)
+  const [resetErr, setResetErr] = useState('')
   async function refresh() {
     if (!token) return
     setBusy(true); setErr('')
     try {
       const data = await listUsers(token)
-      setUsers(data.users.map(u => ({ id: u.id, name: u.name, email: u.email, phone: u.phone, role: u.role, enabled: u.status !== 'Disabled' })))
+      setUsers(data.users.map(u => ({ id: u.id, name: u.name, email: u.email, phone: u.phone, role: u.role, enabled: u.status !== 'Disabled', mustChangePassword: Boolean(u.mustChangePassword) })))
     } catch (e) { onApiError(e) } finally { setBusy(false) }
   }
   useEffect(() => { if (connected && token) void refresh() }, [token])
+  async function copyCred(label: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopyNote(`${label} copied to clipboard.`)
+    } catch {
+      setCopyNote(`Could not copy ${label}. Copy it manually.`)
+    }
+  }
+  async function createLender(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    setLenderErr(''); setCopyNote('')
+    const name = lenderName.trim()
+    const email = lenderEmail.trim().toLowerCase()
+    const phone = lenderPhone.trim()
+    const suppliedPassword = lenderTempPassword
+    if (!name) { setLenderErr('Enter the lender’s full name.'); return }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setLenderErr('Enter a valid email address.'); return }
+    if (!/^[0-9+\-\s()]{7,20}$/.test(phone)) { setLenderErr('Enter a valid phone number (7–20 digits).'); return }
+    if (suppliedPassword && suppliedPassword.length < 12) { setLenderErr('Temporary password must be at least 12 characters, or leave blank to auto-generate one.'); return }
+    if (!connected) {
+      const demoTemp = suppliedPassword || 'DemoTemp#2026!'
+      setUsers(list => [{ name, email, phone, role: 'Lender', enabled: true, mustChangePassword: true }, ...list.filter(u => u.email !== email)])
+      setOneTimeCreds({ title: 'Lender Account Created — One-Time Credentials', email, tempPassword: demoTemp })
+      setLenderName(''); setLenderEmail(''); setLenderPhone(''); setLenderTempPassword('')
+      return
+    }
+    if (!token) return
+    setLenderBusy(true)
+    try {
+      const res = await createLenderAccount(token, {
+        name,
+        email,
+        phone,
+        role: 'Lender',
+        ...(suppliedPassword ? { password: suppliedPassword } : {}),
+      })
+      const { user } = res
+      setUsers(list => [{ id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role, enabled: user.status !== 'Disabled', mustChangePassword: Boolean(user.mustChangePassword) }, ...list])
+      setOneTimeCreds({ title: 'Lender Account Created — One-Time Credentials', email: user.email, tempPassword: res.temporaryPassword ?? suppliedPassword })
+      setLenderName(''); setLenderEmail(''); setLenderPhone(''); setLenderTempPassword('')
+    } catch (error) {
+      setLenderErr(errorText(error))
+    } finally {
+      setLenderBusy(false)
+    }
+  }
   async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setErr(''); setMsg('')
     const form = e.currentTarget
@@ -1969,7 +2340,7 @@ function AdminUsers({ users, setUsers, token, onApiError }: { users: DemoUser[];
     setBusy(true)
     try {
       const { user } = await createUserAccount(token, { name, email, ...(phone ? { phone } : {}), role, password })
-      setUsers(list => [{ id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role, enabled: user.status !== 'Disabled' }, ...list])
+      setUsers(list => [{ id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role, enabled: user.status !== 'Disabled', mustChangePassword: Boolean(user.mustChangePassword) }, ...list])
       setMsg(`Provisioned ${user.role} account for ${user.email}.`); form.reset()
     } catch (error) { setErr(errorText(error)) } finally { setBusy(false) }
   }
@@ -1980,12 +2351,87 @@ function AdminUsers({ users, setUsers, token, onApiError }: { users: DemoUser[];
     setBusy(true); setErr(''); setMsg('')
     try {
       const { user } = await updateUserAccount(token, u.id, { ...(patch.role ? { role: patch.role } : {}), ...(patch.enabled !== undefined ? { status: patch.enabled ? 'Active' : 'Disabled' } : {}) })
-      setUsers(list => list.map(item => item.id === u.id ? { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role, enabled: user.status !== 'Disabled' } : item))
+      setUsers(list => list.map(item => item.id === u.id ? { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role, enabled: user.status !== 'Disabled', mustChangePassword: Boolean(user.mustChangePassword) } : item))
       setMsg(`Updated ${user.email} (${user.role} · ${user.status}).`)
     } catch (error) { setErr(errorText(error)) } finally { setBusy(false) }
   }
+  async function handleResetLenderPassword(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!resetTarget) return
+    setResetErr(''); setCopyNote('')
+    const suppliedPassword = resetTempPassword
+    if (suppliedPassword && suppliedPassword.length < 12) {
+      setResetErr('Temporary password must be at least 12 characters, or leave blank to auto-generate one.')
+      return
+    }
+    if (!connected || !resetTarget.id) {
+      const demoTemp = suppliedPassword || 'DemoReset#2026!'
+      setUsers(list => list.map(item => item === resetTarget ? { ...item, mustChangePassword: true } : item))
+      setOneTimeCreds({ title: 'Lender Password Reset — One-Time Credentials', email: resetTarget.email, tempPassword: demoTemp })
+      setResetTarget(null); setResetTempPassword('')
+      return
+    }
+    if (!token) return
+    setResetBusy(true)
+    try {
+      const res = await resetLenderPassword(token, resetTarget.id, suppliedPassword ? { password: suppliedPassword } : {})
+      const { user } = res
+      setUsers(list => list.map(item => item.id === resetTarget.id ? { ...item, mustChangePassword: Boolean(user.mustChangePassword) } : item))
+      setOneTimeCreds({ title: 'Lender Password Reset — One-Time Credentials', email: user.email, tempPassword: res.temporaryPassword ?? suppliedPassword })
+      setResetTarget(null); setResetTempPassword('')
+    } catch (error) {
+      setResetErr(errorText(error))
+    } finally {
+      setResetBusy(false)
+    }
+  }
   return <>
-    <Intro title="User & Role Management" desc="Provision accounts, assign authorized roles, and manage workspace access." actions={connected && token ? <Button kind="secondary" disabled={busy} onClick={() => void refresh()}>Refresh Users</Button> : undefined}/>
+    <Intro title="User & Role Management" desc="Provision Lender accounts, assign authorized roles, and manage workspace access." actions={connected && token ? <Button kind="secondary" disabled={busy} onClick={() => void refresh()}>Refresh Users</Button> : undefined}/>
+    <Card className="mb-5 p-5 sm:p-6">
+      <Heading
+        title="Create Lender Account"
+        desc="Admin-only provisioning stored in the MongoDB users collection with role fixed to Lender and bcrypt-hashed password. The lender must change the temporary password on first login."
+        aside={<Badge tone="blue">Role: Lender</Badge>}
+      />
+      <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5" noValidate onSubmit={e => void createLender(e)}>
+        <Field label="Lender full name"><input className={fieldClass} required value={lenderName} onChange={e => setLenderName(e.target.value)} placeholder="Priya Nair"/></Field>
+        <Field label="Email address"><input type="email" className={fieldClass} required value={lenderEmail} onChange={e => setLenderEmail(e.target.value)} placeholder="lender@organization.test"/></Field>
+        <Field label="Phone number"><input type="tel" className={fieldClass} required value={lenderPhone} onChange={e => setLenderPhone(e.target.value)} placeholder="+91 98000 10001"/></Field>
+        <Field label="Role (locked)"><input className={`${fieldClass} bg-slate-50 font-semibold text-ink`} value="Lender" readOnly/></Field>
+        <Field label="Temporary password (optional)"><input type="password" className={fieldClass} value={lenderTempPassword} onChange={e => setLenderTempPassword(e.target.value)} placeholder="Leave blank to auto-generate"/></Field>
+        <div className="sm:col-span-2 lg:col-span-5 flex flex-wrap items-center gap-3">
+          <Button type="submit" disabled={lenderBusy}>{lenderBusy ? 'Creating Lender…' : 'Create Lender Account'}</Button>
+          <span className="text-xs text-muted">If left blank, the server securely generates a random 16-character temporary password shown once below.</span>
+        </div>
+      </form>
+      {lenderErr && <div className="mt-4"><Notice kind="error">{lenderErr}</Notice></div>}
+      {oneTimeCreds && (
+        <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>{oneTimeCreds.title}</strong>
+            <button type="button" className="text-xs font-semibold text-emerald-900 underline" onClick={() => { setOneTimeCreds(null); setCopyNote('') }}>Dismiss &amp; Clear</button>
+          </div>
+          <p className="mt-1 text-xs text-emerald-900">Share these credentials securely with the lender. This temporary password is shown only once and is not stored in plaintext or retrievable later. The lender must change it on first login.</p>
+          <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+            <div className="rounded border border-emerald-200 bg-white px-3 py-2">
+              <dt className="text-xs text-muted">Lender Email</dt>
+              <dd className="mt-0.5 flex items-center justify-between gap-2 font-mono text-xs break-all">
+                <span>{oneTimeCreds.email}</span>
+                <button type="button" className="shrink-0 font-sans font-semibold text-brand hover:underline" onClick={() => void copyCred('Email', oneTimeCreds.email)}>Copy</button>
+              </dd>
+            </div>
+            <div className="rounded border border-emerald-200 bg-white px-3 py-2">
+              <dt className="text-xs text-muted">One-Time Temporary Password</dt>
+              <dd className="mt-0.5 flex items-center justify-between gap-2 font-mono text-xs break-all">
+                <span>{oneTimeCreds.tempPassword}</span>
+                <button type="button" className="shrink-0 font-sans font-semibold text-brand hover:underline" onClick={() => void copyCred('Temporary password', oneTimeCreds.tempPassword)}>Copy</button>
+              </dd>
+            </div>
+          </dl>
+          {copyNote && <p className="mt-2 text-xs font-semibold text-emerald-900">{copyNote}</p>}
+        </div>
+      )}
+    </Card>
     <Card className="mb-5 p-5">
       <Heading title="Create Authorized User" desc={connected ? 'Admin-only endpoint for provisioning Borrower, Lender, Admin, and Auditor accounts.' : 'Add a synthetic demo user account.'}/>
       <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5" onSubmit={e => void create(e)}>
@@ -1999,7 +2445,33 @@ function AdminUsers({ users, setUsers, token, onApiError }: { users: DemoUser[];
       {msg && <div className="mt-4"><Notice kind="success">{msg}</Notice></div>}
       {err && <div className="mt-4"><Notice kind="error">{err}</Notice></div>}
     </Card>
-    <Card className="overflow-hidden"><Table columns={['Name', 'Email', 'Role', 'Status', 'Actions']} rows={users.map(u => [u.name, u.email, <select aria-label={`Role for ${u.email}`} className="min-h-10 rounded-lg border border-line bg-white px-2 py-1" disabled={busy} value={u.role} onChange={e => void update(u, { role: e.target.value as Role })}>{(['Borrower', 'Lender', 'Admin', 'Auditor'] as Role[]).map(r => <option key={r} value={r}>{r}</option>)}</select>, <Badge tone={u.enabled ? 'green' : 'slate'}>{u.enabled ? 'Active' : 'Disabled'}</Badge>, <button disabled={busy} className="min-h-11 font-semibold text-brand" onClick={() => void update(u, { enabled: !u.enabled })}>{u.enabled ? 'Disable user' : 'Enable user'}</button>])}/></Card>
+    <Card className="overflow-hidden"><Table columns={['Name', 'Email', 'Role', 'Status', 'Password Setup', 'Actions']} rows={users.map(u => [u.name, u.email, <select aria-label={`Role for ${u.email}`} className="min-h-10 rounded-lg border border-line bg-white px-2 py-1" disabled={busy} value={u.role} onChange={e => void update(u, { role: e.target.value as Role })}>{(['Borrower', 'Lender', 'Admin', 'Auditor'] as Role[]).map(r => <option key={r} value={r}>{r}</option>)}</select>, <Badge tone={u.enabled ? 'green' : 'slate'}>{u.enabled ? 'Active' : 'Disabled'}</Badge>, u.mustChangePassword ? <Badge tone="amber">Change required</Badge> : <Badge tone="green">Ready</Badge>, <div className="flex flex-wrap gap-3">{u.role === 'Lender' && <button type="button" disabled={busy} className="min-h-11 font-semibold text-brand hover:underline" onClick={() => { setResetTarget(u); setResetTempPassword(''); setResetErr('') }}>Reset Password</button>}<button disabled={busy} className="min-h-11 font-semibold text-brand hover:underline" onClick={() => void update(u, { enabled: !u.enabled })}>{u.enabled ? 'Disable user' : 'Enable user'}</button></div>])}/></Card>
+    {resetTarget && (
+      <Modal title="Reset Lender Password" close={() => { if (!resetBusy) { setResetTarget(null); setResetTempPassword(''); setResetErr('') } }}>
+        <form className="grid gap-4" noValidate onSubmit={e => void handleResetLenderPassword(e)}>
+          <p className="text-sm text-muted">
+            Reset the password for existing Lender account <strong className="text-ink">{resetTarget.name}</strong> (<code className="text-blue-800">{resetTarget.email}</code>). No duplicate account will be created.
+          </p>
+          <Notice>The new password is hashed with bcrypt in the MongoDB <code>users</code> collection, <code>mustChangePassword</code> is set to <code>true</code>, and <code>passwordChangedAt</code> is cleared so the lender must change it on next login.</Notice>
+          <Field label="New temporary password (optional)">
+            <input
+              type="password"
+              className={fieldClass}
+              value={resetTempPassword}
+              onChange={e => setResetTempPassword(e.target.value)}
+              placeholder="Leave blank to auto-generate 16-char password"
+              autoComplete="new-password"
+              minLength={12}
+            />
+          </Field>
+          {resetErr && <Notice kind="error">{resetErr}</Notice>}
+          <div className="flex flex-wrap gap-3">
+            <Button type="submit" disabled={resetBusy}>{resetBusy ? 'Resetting Password…' : 'Confirm Password Reset'}</Button>
+            <Button kind="secondary" disabled={resetBusy} onClick={() => { setResetTarget(null); setResetTempPassword(''); setResetErr('') }}>Cancel</Button>
+          </div>
+        </form>
+      </Modal>
+    )}
   </>
 }
 function AdminProducts({ products, setProducts, token, onApiError }: { products: LoanProduct[]; setProducts: (p: LoanProduct[] | ((prev: LoanProduct[]) => LoanProduct[])) => void; token?: string; onApiError: (e: unknown) => void }) {
@@ -2131,8 +2603,9 @@ export default function App() {
       // Errors on dedicated audit views are surfaced directly inside Ledger.
     }
   }
+  const mustChangePassword = Boolean(session?.user.mustChangePassword)
   useEffect(() => {
-    if (!token) {
+    if (!token || mustChangePassword) {
       setAuditStatus(null)
       setAuditLogs([])
       return
@@ -2143,7 +2616,7 @@ export default function App() {
     listDocuments(token).then(res => { if (!ignore) setLiveDocCount(res.documents.length) }).catch(() => {})
     void refreshAuditOverview(token)
     return () => { ignore = true; setLoading(false) }
-  }, [token])
+  }, [token, mustChangePassword])
   async function updateLoan(path: string, method: string, body: object | undefined, message: string, next?: string) {
     if (!token) return
     setBusy(true); setApiError('')
@@ -2187,7 +2660,14 @@ export default function App() {
   const label = links.flat().find(l => l[2] === current)?.[0] ?? ({ review: 'Application Review', reports: 'Model Evaluation', recommendation: 'Loan Recommendations', products: 'Loan Products' } as Record<string, string>)[current] ?? 'Workspace'
   if (page === 'home') return <Landing enter={() => go('assessment')} auth={m => go(m.toLowerCase())}/>
   if (checkingSession && page !== 'assessment') return <main className="mx-auto max-w-lg px-5 py-14"><Card className="p-6"><Notice>Restoring your session…</Notice></Card></main>
-  if (page === 'login' || page === 'register' || (connected && !session && page !== 'assessment')) return <><Auth key={page} mode={page === 'register' ? 'Register' : 'Login'} setMode={m => go(m.toLowerCase())} enter={enter} onSession={s => onSession(s)} users={users} back={() => go('home')}/>{toast && <div className="mx-auto max-w-lg px-5"><Notice kind="error">{toast}</Notice></div>}</>
+  if (session && session.user.mustChangePassword && page !== 'home') {
+    return <ChangePasswordScreen
+      session={session}
+      onChanged={s => { onSession(s); setToast('Password updated. Welcome to your workspace.') }}
+      onLogout={signOut}
+    />
+  }
+  if (page === 'login' || page === 'register' || (connected && !session && page !== 'assessment')) return <><Auth key={page === 'register' ? 'register' : 'login'} mode={page === 'register' ? 'Register' : 'Login'} setMode={m => go(m.toLowerCase())} enter={enter} onSession={s => onSession(s)} users={users} back={() => go('home')}/>{toast && <div className="mx-auto max-w-lg px-5"><Notice kind="error">{toast}</Notice></div>}</>
   const sidebar = <aside className="flex h-full w-[238px] shrink-0 flex-col overflow-y-auto bg-[#10253f] text-[#c5d4e8]" aria-label={`${role} workspace`}>
     <button className="mx-3 my-3.5 flex min-h-14 items-center rounded-lg px-3 text-left focus-visible:outline-white" onClick={() => go('home')} aria-label="SmartLend AI home"><Logo light/></button>
     <nav className="flex-1 px-3 pb-4" aria-label="Workspace navigation">

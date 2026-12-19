@@ -172,18 +172,20 @@ before(async () => {
   assert(pinataAddr && typeof pinataAddr === 'object')
   pinataBase = `http://127.0.0.1:${pinataAddr.port}`
 
-  appServer = createApp({
-    MONGODB_URI: mongo.getUri(),
-    JWT_SECRET,
-    HOST: '127.0.0.1',
-    PORT: 4000,
-    WEB_ORIGIN: 'http://localhost:3000',
-    TRUST_PROXY_HOPS: 0,
-    PINATA_JWT: PINATA_TEST_JWT,
-    PINATA_API_URL: pinataBase,
-    PINATA_GATEWAY_URL: pinataBase,
-    DOCUMENT_ENCRYPTION_KEY: DOC_KEY,
-  }).listen(0, '127.0.0.1')
+  appServer = createApp(
+    {
+      MONGODB_URI: mongo.getUri(),
+      JWT_SECRET,
+      HOST: '127.0.0.1',
+      PORT: 4000,
+      WEB_ORIGIN: 'http://localhost:3000',
+      TRUST_PROXY_HOPS: 0,
+      PINATA_JWT: PINATA_TEST_JWT,
+      PINATA_API_URL: pinataBase,
+      PINATA_GATEWAY_URL: pinataBase,
+      DOCUMENT_ENCRYPTION_KEY: DOC_KEY,
+    },
+  ).listen(0, '127.0.0.1')
 
   await new Promise<void>(resolve => appServer.once('listening', resolve))
   const appAddr = appServer.address()
@@ -571,4 +573,72 @@ test('one-time Admin bootstrap creates initial Admin only when zero Admins exist
 
   const chainCheck = await verifyAuditChain()
   assert.equal(chainCheck.valid, true)
+})
+
+test('CID-change demo: modified content changes original hash and CID, and random IV changes CID on identical re-upload', async () => {
+  const borrower = await createAndLogin('Borrower', 'cid-demo@sample.test', 'CID Demo Borrower')
+
+  const docA = await uploadMultipart(borrower.token, 'statement-v1.pdf', SYNTHETIC_BANK_PDF, 'application/pdf', {
+    documentType: 'Bank Statement',
+  })
+  assert.equal(docA.status, 201)
+  const recordA = (docA.data as { document: { documentId: string; ipfsCid: string; gatewayUrl: string; encryptionStatus: string; originalFileHash: string; encryptedFileHash: string } }).document
+  assert.equal(recordA.encryptionStatus, 'Encrypted (AES-256-GCM)')
+  assert.equal(recordA.gatewayUrl, `${pinataBase}/ipfs/${recordA.ipfsCid}`)
+  assert.equal(JSON.stringify(recordA).includes(PINATA_TEST_JWT), false)
+  assert.equal(JSON.stringify(recordA).includes(DOC_KEY), false)
+
+  // Re-upload identical file: original hash matches, random IV gives different ciphertext and CID
+  const docASame = await uploadMultipart(borrower.token, 'statement-v1-copy.pdf', SYNTHETIC_BANK_PDF, 'application/pdf', {
+    documentType: 'Bank Statement',
+  })
+  assert.equal(docASame.status, 201)
+  const recordASame = (docASame.data as { document: { ipfsCid: string; originalFileHash: string; encryptedFileHash: string } }).document
+  assert.equal(recordASame.originalFileHash, recordA.originalFileHash)
+  assert.notEqual(recordASame.encryptedFileHash, recordA.encryptedFileHash)
+  assert.notEqual(recordASame.ipfsCid, recordA.ipfsCid)
+
+  // Upload modified file (1 byte changed): original hash, encrypted hash, and CID all differ
+  const modifiedPdf = Buffer.from(SYNTHETIC_BANK_PDF.toString('utf8').replace('98765', '98766'))
+  const docB = await uploadMultipart(borrower.token, 'statement-v2.pdf', modifiedPdf, 'application/pdf', {
+    documentType: 'Bank Statement',
+  })
+  assert.equal(docB.status, 201)
+  const recordB = (docB.data as { document: { ipfsCid: string; originalFileHash: string; encryptedFileHash: string } }).document
+  assert.notEqual(recordB.originalFileHash, recordA.originalFileHash)
+  assert.notEqual(recordB.encryptedFileHash, recordA.encryptedFileHash)
+  assert.notEqual(recordB.ipfsCid, recordA.ipfsCid)
+
+  // Verify gatewayUrl on /verify and confirm loan submission links borrower ObjectId
+  const verifyRes = await fetch(`${apiBase}/documents/${recordA.documentId}/verify`, {
+    headers: { Authorization: `Bearer ${borrower.token}` },
+  })
+  assert.equal(verifyRes.status, 200)
+  const verifyJson = await verifyRes.json() as { valid: boolean; gatewayUrl: string }
+  assert.equal(verifyJson.valid, true)
+  assert.equal(verifyJson.gatewayUrl, `${pinataBase}/ipfs/${recordA.ipfsCid}`)
+
+  const loanRes = await fetch(`${apiBase}/loans`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${borrower.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      occupation: 'Engineer',
+      employment: 'Salaried',
+      income: 90000,
+      expense: 25000,
+      debt: 5000,
+      history: 'Always on time',
+      stability: 'High',
+      amount: 150000,
+      tenure: 24,
+      purpose: 'Education',
+      documentIds: [recordA.documentId],
+    }),
+  })
+  assert.equal(loanRes.status, 201)
+  const loanJson = await loanRes.json() as { loan: { id: string } }
+  const savedLoan = await Loan.findById(loanJson.loan.id).lean()
+  assert(savedLoan)
+  assert.equal(String(savedLoan.borrower), borrower.userId)
+  assert.equal(String(savedLoan.borrower).length, 24)
 })

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -7,6 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
 const backendDir = path.join(rootDir, 'backend')
 const frontendDir = path.join(rootDir, 'frontend')
+const backendEnvFile = path.join(backendDir, '.env')
 
 const BACKEND_PORT = process.env.BACKEND_PORT || '4000'
 const BACKEND_HOST = '127.0.0.1'
@@ -41,6 +42,26 @@ function getOrigin(raw) {
   } catch {
     return null
   }
+}
+
+function readEnvFileKeys(filePath) {
+  const keys = new Set()
+  if (!existsSync(filePath)) return keys
+  try {
+    const content = readFileSync(filePath, 'utf8')
+    for (const line of content.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) continue
+      const eq = trimmed.indexOf('=')
+      if (eq <= 0) continue
+      const key = trimmed.slice(0, eq).trim()
+      const value = trimmed.slice(eq + 1).trim()
+      if (key && value) keys.add(key)
+    }
+  } catch {
+    // Ignore unreadable .env files and rely on process.env.
+  }
+  return keys
 }
 
 function buildBackendEnv() {
@@ -79,7 +100,7 @@ function buildBackendEnv() {
   return env
 }
 
-function buildFrontendEnv() {
+function buildFrontendEnv(backendEnabled) {
   const env = { ...process.env }
   for (const key of BACKEND_ONLY_SECRETS) {
     delete env[key]
@@ -88,12 +109,14 @@ function buildFrontendEnv() {
   env.VITE_DEV_PROXY_TARGET = `http://${BACKEND_HOST}:${BACKEND_PORT}`
 
   // Inside remote Preview environments, route browser API calls through Vite's same-origin proxy
-  // instead of a browser-unreachable localhost URL.
+  // instead of a browser-unreachable localhost URL when the backend is enabled.
   const appOrigin = getOrigin(process.env.APP_URL)
   const rawApiBase = (env.VITE_API_BASE_URL || '').trim()
   const pointsToLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(rawApiBase)
-  if (appOrigin && (!rawApiBase || pointsToLocalhost)) {
+  if (backendEnabled && appOrigin && (!rawApiBase || pointsToLocalhost)) {
     env.VITE_API_BASE_URL = '/api/v1'
+  } else if (!backendEnabled && (!rawApiBase || pointsToLocalhost || rawApiBase === '/api/v1')) {
+    delete env.VITE_API_BASE_URL
   }
 
   return env
@@ -129,18 +152,29 @@ function prefixStream(stream, label, target) {
 }
 
 const backendEnv = buildBackendEnv()
-const frontendEnv = buildFrontendEnv()
+const envFileKeys = readEnvFileKeys(backendEnvFile)
+const hasBackendKey = key => isPresent(backendEnv[key]) || envFileKeys.has(key)
+const missingBackendEnv = ['MONGODB_URI', 'JWT_SECRET'].filter(key => !hasBackendKey(key))
+const hasBackendTsx = existsSync(path.join(backendDir, 'node_modules', 'tsx'))
+const backendEnabled = hasBackendTsx && missingBackendEnv.length === 0
+const frontendEnv = buildFrontendEnv(backendEnabled)
 logEnvPresence(backendEnv)
 
 const backendNodeArgs = [
-  ...(existsSync(path.join(backendDir, '.env')) ? ['--env-file=.env'] : []),
+  ...(existsSync(backendEnvFile) ? ['--env-file=.env'] : []),
   '--watch',
   '--import',
   'tsx',
   'src/server.ts',
 ]
 
-console.info(`[dev] Starting Express backend on http://${BACKEND_HOST}:${BACKEND_PORT} and Vite frontend on port ${FRONTEND_PORT}...`)
+if (!hasBackendTsx) {
+  console.warn('[dev] backend/node_modules/tsx is missing; skipping backend startup and starting frontend in standalone demo mode. Run "npm --prefix backend install" to enable the API.')
+} else if (missingBackendEnv.length > 0) {
+  console.warn(`[dev] Missing required backend env (${missingBackendEnv.join(', ')}); skipping backend startup and starting frontend in standalone demo mode.`)
+} else {
+  console.info(`[dev] Starting Express backend on http://${BACKEND_HOST}:${BACKEND_PORT} and Vite frontend on port ${FRONTEND_PORT}...`)
+}
 
 const children = new Map()
 let shuttingDown = false
@@ -185,8 +219,12 @@ function startService(name, command, args, cwd, env) {
   child.on('exit', (code, signal) => {
     children.delete(name)
     if (!shuttingDown) {
-      console.error(`[dev] ${name} exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'null'}). Shutting down both services.`)
-      shutdown('SIGTERM', typeof code === 'number' && code !== 0 ? code : 1)
+      if (name === 'backend') {
+        console.warn(`[dev] backend exited (code=${code ?? 'null'}, signal=${signal ?? 'null'}). Keeping Vite frontend running.`)
+      } else {
+        console.error(`[dev] ${name} exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'null'}). Shutting down services.`)
+        shutdown('SIGTERM', typeof code === 'number' && code !== 0 ? code : 1)
+      }
     }
     if (children.size === 0) {
       process.exit(exitCode)
@@ -222,15 +260,19 @@ process.once('exit', () => {
   }
 })
 
-startService('backend', process.execPath, backendNodeArgs, backendDir, backendEnv)
+if (backendEnabled) {
+  startService('backend', process.execPath, backendNodeArgs, backendDir, backendEnv)
 
-const backendReady = await waitForBackend()
-if (shuttingDown) {
-  process.exit(exitCode)
-}
-if (!backendReady) {
-  console.warn(`[dev] Backend did not answer ${BACKEND_HOST}:${BACKEND_PORT}/healthz within 20s; starting frontend anyway.`)
+  const backendReady = await waitForBackend()
+  if (shuttingDown) {
+    process.exit(exitCode)
+  }
+  if (!backendReady) {
+    console.warn(`[dev] Backend did not answer ${BACKEND_HOST}:${BACKEND_PORT}/healthz within 20s; starting frontend anyway.`)
+  } else {
+    console.info(`[dev] Backend ready on http://${BACKEND_HOST}:${BACKEND_PORT}; starting Vite frontend...`)
+  }
 } else {
-  console.info(`[dev] Backend ready on http://${BACKEND_HOST}:${BACKEND_PORT}; starting Vite frontend...`)
+  console.info(`[dev] Starting Vite frontend on port ${FRONTEND_PORT}...`)
 }
 startService('frontend', 'npm', ['run', 'dev'], frontendDir, frontendEnv)

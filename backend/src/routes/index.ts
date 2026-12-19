@@ -8,13 +8,13 @@ import { createDocumentController, handleDocumentUploadMiddleware } from '../con
 import { createLoanController } from '../controllers/loans.js'
 import { createProduct, listProducts, updateProduct } from '../controllers/products.js'
 import { createTicket, listTickets, replyToTicket } from '../controllers/support.js'
-import { createStaffUser, createUser, listUsers, updateUser } from '../controllers/users.js'
-import { account, allow, authenticate, authLimit } from '../middleware/security.js'
+import { createLenderAccount, createStaffUser, createUser, listUsers, resetLenderPassword, updateUser } from '../controllers/users.js'
+import { account, allow, authenticate, authLimit, requirePasswordChanged } from '../middleware/security.js'
 import { User, type Role } from '../models/index.js'
 import { recordAuditEvent } from '../services/auditLedger.js'
-import { clearSessionCookie, createAuth, hashPassword, publicUser, SESSION_COOKIE, setSessionCookie } from '../services/auth.js'
+import { clearSessionCookie, createAuth, hashPassword, publicUser, SESSION_COOKIE, setSessionCookie, verifyPassword } from '../services/auth.js'
 import { ApiError } from '../utils/errors.js'
-import { challengeInput, loginInput, registerInput, signatureInput } from '../validators/index.js'
+import { challengeInput, changePasswordInput, loginInput, registerInput, signatureInput } from '../validators/index.js'
 
 function readSessionToken(header: string | undefined, cookieHeader: string | undefined) {
   const bearer = /^Bearer ([A-Za-z0-9_.-]+)$/i.exec(header ?? '')
@@ -110,6 +110,31 @@ export function routes(config: Config) {
     clearSessionCookie(res, req)
     res.json({ ok: true })
   })
+  router.post('/auth/change-password', requireAuth, async (req, res) => {
+    const input = changePasswordInput.parse(req.body)
+    const caller = account(req)
+    const user = await User.findById(caller._id).select('+passwordHash')
+    if (!user) throw new ApiError(401, 'UNAUTHORIZED', 'Authentication required.')
+    const match = await verifyPassword(input.currentPassword, user.passwordHash)
+    if (!match) {
+      throw new ApiError(400, 'INVALID_CURRENT_PASSWORD', 'Current temporary password is incorrect.')
+    }
+    user.passwordHash = await hashPassword(input.newPassword)
+    user.mustChangePassword = false
+    user.passwordChangedAt = new Date()
+    await user.save()
+    const session = auth.session(user)
+    await recordAuditEvent({
+      actorId: user.id,
+      actorRole: user.role as Role,
+      action: 'PASSWORD_CHANGED',
+      entityType: 'User',
+      entityId: user.id,
+      details: { role: user.role, forcedFirstLogin: Boolean(caller.mustChangePassword) },
+    })
+    setSessionCookie(res, req, session.accessToken)
+    res.json({ ...session, message: 'Password updated successfully.' })
+  })
   router.get('/me', requireAuth, (req, res) => {
     const session = auth.session(account(req))
     setSessionCookie(res, req, session.accessToken)
@@ -150,28 +175,30 @@ export function routes(config: Config) {
     res.json(session)
   })
 
-  router.get('/ai/health', requireAuth, allow('Lender', 'Admin', 'Auditor'), ai.checkHealth)
-  router.get('/ai/metrics', requireAuth, allow('Borrower', 'Lender', 'Admin', 'Auditor'), ai.getMetrics)
-  router.get('/blockchain/status', requireAuth, allow('Borrower', 'Lender', 'Admin', 'Auditor'), blockchain.getStatus)
+  router.get('/ai/health', requireAuth, requirePasswordChanged, allow('Lender', 'Admin', 'Auditor'), ai.checkHealth)
+  router.get('/ai/metrics', requireAuth, requirePasswordChanged, allow('Borrower', 'Lender', 'Admin', 'Auditor'), ai.getMetrics)
+  router.get('/blockchain/status', requireAuth, requirePasswordChanged, allow('Borrower', 'Lender', 'Admin', 'Auditor'), blockchain.getStatus)
 
-  router.use('/audit-logs', requireAuth)
+  router.use('/audit-logs', requireAuth, requirePasswordChanged)
   router.get('/audit-logs/status', allow('Borrower', 'Lender', 'Admin', 'Auditor'), getAuditStatus)
   router.get('/audit-logs/verify', allow('Admin', 'Auditor'), verifyAuditLogs)
   router.get('/audit-logs', allow('Borrower', 'Lender', 'Admin', 'Auditor'), listAuditLogs)
   router.get('/audit-logs/:id', allow('Borrower', 'Lender', 'Admin', 'Auditor'), getAuditLogById)
 
-  router.use('/users', requireAuth, allow('Admin'))
+  router.use('/users', requireAuth, requirePasswordChanged, allow('Admin'))
   router.get('/users', listUsers)
   router.post('/users', createUser)
   router.patch('/users/:id', updateUser)
-  router.post('/admin/users', requireAuth, allow('Admin'), createStaffUser)
+  router.post('/admin/users', requireAuth, requirePasswordChanged, allow('Admin'), createStaffUser)
+  router.post('/admin/lenders', requireAuth, requirePasswordChanged, allow('Admin'), createLenderAccount)
+  router.post('/admin/lenders/:id/reset-password', requireAuth, requirePasswordChanged, allow('Admin'), resetLenderPassword)
 
-  router.use('/products', requireAuth)
+  router.use('/products', requireAuth, requirePasswordChanged)
   router.get('/products', allow('Borrower', 'Lender', 'Admin', 'Auditor'), listProducts)
   router.post('/products', allow('Admin'), createProduct)
   router.patch('/products/:id', allow('Admin'), updateProduct)
 
-  router.use('/loans', requireAuth)
+  router.use('/loans', requireAuth, requirePasswordChanged)
   router.post('/loans', allow('Borrower'), loans.submitLoan)
   router.get('/loans', allow('Borrower', 'Lender', 'Admin', 'Auditor'), loans.listLoans)
   router.get('/loans/:id', allow('Borrower', 'Lender', 'Admin', 'Auditor'), loans.getLoan)
@@ -182,7 +209,7 @@ export function routes(config: Config) {
   router.patch('/loans/:id/decision', allow('Lender'), loans.decideLoan)
   router.post('/loans/:id/disburse', allow('Lender'), loans.disburseLoan)
   router.post('/loans/:id/repayments', allow('Borrower'), loans.repayLoan)
-  router.use('/documents', requireAuth)
+  router.use('/documents', requireAuth, requirePasswordChanged)
   router.get('/documents/status', allow('Borrower', 'Lender', 'Admin', 'Auditor'), documents.getStorageStatus)
   router.post('/documents/upload', allow('Borrower', 'Admin'), handleDocumentUploadMiddleware, documents.uploadDocument)
   router.get('/documents', allow('Borrower', 'Lender', 'Admin', 'Auditor'), documents.listDocuments)
@@ -191,7 +218,7 @@ export function routes(config: Config) {
   router.get('/documents/:id', allow('Borrower', 'Lender', 'Admin', 'Auditor'), documents.getDocument)
   router.delete('/documents/:id', allow('Borrower', 'Admin'), documents.archiveDocument)
 
-  router.use('/support', requireAuth)
+  router.use('/support', requireAuth, requirePasswordChanged)
   router.get('/support', allow('Borrower', 'Admin'), listTickets)
   router.post('/support', allow('Borrower'), rateLimit({
     windowMs: 60 * 60_000, limit: 10, keyGenerator: req => account(req).id, standardHeaders: 'draft-8', legacyHeaders: false,

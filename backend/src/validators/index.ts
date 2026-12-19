@@ -31,6 +31,23 @@ export const adminCreateStaffInput = z.strictObject({
   role: z.enum(staffRoles, { message: 'Role must be Lender, Admin, or Auditor.' }),
   password: passwordInput.refine(v => v.length >= 12, 'Use at least 12 characters.'),
 })
+export const adminCreateLenderInput = z.strictObject({
+  name: text(100),
+  email,
+  phone,
+  role: z.literal('Lender', { message: 'Role must be Lender.' }).optional(),
+  password: passwordInput.refine(v => v.length >= 12, 'Use at least 12 characters.').optional(),
+})
+export const adminResetLenderPasswordInput = z.strictObject({
+  password: passwordInput.refine(v => v.length >= 12, 'Use at least 12 characters.').optional(),
+})
+export const changePasswordInput = z.strictObject({
+  currentPassword: passwordInput,
+  newPassword: passwordInput.refine(v => v.length >= 12, 'Use at least 12 characters.'),
+}).refine(v => v.currentPassword !== v.newPassword, {
+  message: 'New password must be different from your current password.',
+  path: ['newPassword'],
+})
 export const adminUpdateUserInput = z.strictObject({
   role: z.enum(roles).optional(),
   status: z.enum(['Active', 'Disabled']).optional(),

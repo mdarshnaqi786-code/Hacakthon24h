@@ -6,7 +6,8 @@ import { bootstrapInitialAdmin } from './services/bootstrapAdmin.js'
 
 async function main() {
   const config = loadConfig()
-  await connectDatabase(config.MONGODB_URI)
+  const { databaseName } = await connectDatabase(config.MONGODB_URI)
+  console.info(`MongoDB connected (database=${databaseName})`)
   const bootstrap = await bootstrapInitialAdmin(config)
   if (bootstrap.created) {
     console.info(`Bootstrapped initial Admin account (id=${bootstrap.userId}, email=${bootstrap.email}). Remove BOOTSTRAP_ADMIN_* secrets after setup.`)

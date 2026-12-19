@@ -1,5 +1,10 @@
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string) { super(message) }
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public meta?: Record<string, unknown>,
+  ) { super(message) }
 }
 
 export const unauthorized = () => new ApiError(401, 'UNAUTHORIZED', 'Valid authentication is required.')

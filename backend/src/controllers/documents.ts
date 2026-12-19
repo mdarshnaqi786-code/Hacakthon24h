@@ -17,7 +17,7 @@ import {
   sha256Hex,
   validateUploadedFile,
 } from '../services/documentCrypto.js'
-import { createPinataService } from '../services/pinata.js'
+import { createPinataService, isValidIpfsCid } from '../services/pinata.js'
 import { ApiError, forbidden, notFound } from '../utils/errors.js'
 import {
   documentArchiveInput,
@@ -76,7 +76,13 @@ type DocRecord = {
   archiveReason?: string | null
 }
 
-function serializeDocument(doc: DocRecord, role: Role) {
+function buildGatewayUrl(gatewayBase: string, cid: string): string | null {
+  if (!isValidIpfsCid(cid)) return null
+  if (!/^https?:\/\//i.test(gatewayBase)) return null
+  return `${gatewayBase}/ipfs/${cid}`
+}
+
+function serializeDocument(doc: DocRecord, role: Role, gatewayBase: string) {
   const base = {
     id: doc.documentId,
     documentId: doc.documentId,
@@ -85,9 +91,11 @@ function serializeDocument(doc: DocRecord, role: Role) {
     mimeType: doc.mimeType,
     fileSize: doc.fileSize,
     ipfsCid: doc.ipfsCid,
+    gatewayUrl: buildGatewayUrl(gatewayBase, doc.ipfsCid),
     encryptedFileHash: doc.encryptedFileHash,
     originalFileHash: doc.originalFileHash,
     encryptionAlgorithm: doc.encryptionAlgorithm,
+    encryptionStatus: 'Encrypted (AES-256-GCM)',
     uploadedAt: doc.uploadedAt instanceof Date ? doc.uploadedAt.toISOString() : new Date(doc.uploadedAt).toISOString(),
     verificationStatus: doc.verificationStatus,
     lastVerifiedAt: doc.lastVerifiedAt ? new Date(doc.lastVerifiedAt).toISOString() : null,
@@ -237,27 +245,33 @@ export function createDocumentController(config: Config) {
       }
     }
 
-    const doc = await Document.create({
-      documentId,
-      ownerId: user._id,
-      borrowerId,
-      loanId: linkedLoanId,
-      documentName: validated.documentName,
-      documentType: fields.documentType,
-      mimeType: validated.mimeType,
-      fileSize: validated.fileSize,
-      ipfsCid: pinned.cid,
-      encryptedFileHash: encrypted.encryptedFileHash,
-      originalFileHash: encrypted.originalFileHash,
-      encryptionAlgorithm: encrypted.encryptionAlgorithm,
-      initializationVector: encrypted.initializationVector,
-      authenticationTag: encrypted.authenticationTag,
-      uploadedAt: new Date(),
-      uploadedBy: user._id,
-      verificationStatus: 'Pending',
-      blockchainTransactionHash,
-      archived: false,
-    })
+    let doc
+    try {
+      doc = await Document.create({
+        documentId,
+        ownerId: user._id,
+        borrowerId,
+        loanId: linkedLoanId,
+        documentName: validated.documentName,
+        documentType: fields.documentType,
+        mimeType: validated.mimeType,
+        fileSize: validated.fileSize,
+        ipfsCid: pinned.cid,
+        encryptedFileHash: encrypted.encryptedFileHash,
+        originalFileHash: encrypted.originalFileHash,
+        encryptionAlgorithm: encrypted.encryptionAlgorithm,
+        initializationVector: encrypted.initializationVector,
+        authenticationTag: encrypted.authenticationTag,
+        uploadedAt: new Date(),
+        uploadedBy: user._id,
+        verificationStatus: 'Pending',
+        blockchainTransactionHash,
+        archived: false,
+      })
+    } catch (err) {
+      await pinata.unpinCid(pinned.cid).catch(() => {})
+      throw err
+    }
 
     if (linkedLoanId) {
       await Loan.updateOne(
@@ -285,7 +299,7 @@ export function createDocumentController(config: Config) {
       },
     })
 
-    res.status(201).json({ document: serializeDocument(doc.toObject() as DocRecord, user.role as Role) })
+    res.status(201).json({ document: serializeDocument(doc.toObject() as DocRecord, user.role as Role, pinata.gatewayUrl) })
   }
 
   async function listDocuments(req: Request, res: Response) {
@@ -325,7 +339,7 @@ export function createDocumentController(config: Config) {
       .lean()
 
     res.json({
-      documents: rows.map(row => serializeDocument(row as unknown as DocRecord, role)),
+      documents: rows.map(row => serializeDocument(row as unknown as DocRecord, role, pinata.gatewayUrl)),
     })
   }
 
@@ -338,7 +352,7 @@ export function createDocumentController(config: Config) {
     if (!(await canAccessDocument(doc as unknown as DocRecord, user.id, role, role === 'Admin'))) {
       throw role === 'Borrower' ? notFound() : forbidden()
     }
-    res.json({ document: serializeDocument(doc as unknown as DocRecord, role) })
+    res.json({ document: serializeDocument(doc as unknown as DocRecord, role, pinata.gatewayUrl) })
   }
 
   async function downloadDocument(req: Request, res: Response) {
@@ -555,6 +569,7 @@ export function createDocumentController(config: Config) {
       valid,
       documentId: doc.documentId,
       ipfsCid: doc.ipfsCid,
+      gatewayUrl: buildGatewayUrl(pinata.gatewayUrl, doc.ipfsCid),
       originalFileHash: doc.originalFileHash,
       retrievedFileHash,
       encryptedFileHash: doc.encryptedFileHash,
@@ -587,7 +602,7 @@ export function createDocumentController(config: Config) {
     if (role === 'Borrower' && String(doc.borrowerId) !== user.id) throw notFound()
     if (doc.archived) {
       res.json({
-        document: serializeDocument(doc.toObject() as unknown as DocRecord, role),
+        document: serializeDocument(doc.toObject() as unknown as DocRecord, role, pinata.gatewayUrl),
         unpinned: false,
         message: 'Document is already archived.',
       })
@@ -629,7 +644,7 @@ export function createDocumentController(config: Config) {
     })
 
     res.json({
-      document: serializeDocument(doc.toObject() as unknown as DocRecord, role),
+      document: serializeDocument(doc.toObject() as unknown as DocRecord, role, pinata.gatewayUrl),
       unpinned,
       message: unpinMessage,
     })

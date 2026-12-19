@@ -12,4 +12,5 @@ export async function connectDatabase(uri: string) {
     Document.createIndexes(),
     AuditLog.createIndexes(),
   ])
+  return { databaseName: mongoose.connection.name }
 }

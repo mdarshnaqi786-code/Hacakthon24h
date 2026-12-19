@@ -17,6 +17,7 @@ export type SessionUser = {
   phone?: string | null
   role: Role
   status?: 'Active' | 'Disabled'
+  mustChangePassword?: boolean
   walletAddress: string | null
   createdAt?: string
 }
@@ -36,7 +37,13 @@ export type LoanProduct = {
 }
 
 export class RequestError extends Error {
-  constructor(public status: number, message: string) { super(message) }
+  constructor(
+    public status: number,
+    message: string,
+    public code?: string,
+    public remainingAttempts?: number,
+    public retryAfter?: number,
+  ) { super(message) }
 }
 
 export async function api<T>(path: string, token?: string, method = 'GET', body?: object): Promise<T> {
@@ -54,7 +61,7 @@ export async function api<T>(path: string, token?: string, method = 'GET', body?
       body: body ? JSON.stringify(body) : undefined,
     })
     const raw = await response.text()
-    let data: { error?: { message?: string; fields?: { field: string; message: string }[] } } = {}
+    let data: { error?: { code?: string; message?: string; remainingAttempts?: number; retryAfter?: number; fields?: { field: string; message: string }[] } } = {}
     if (raw) {
       try {
         data = JSON.parse(raw) as typeof data
@@ -71,6 +78,9 @@ export async function api<T>(path: string, token?: string, method = 'GET', body?
         data.error?.fields?.map(f => `${f.field ? f.field + ': ' : ''}${f.message}`).join(' ')
           || data.error?.message
           || `The request was unsuccessful (HTTP ${response.status}).`,
+        data.error?.code,
+        data.error?.remainingAttempts,
+        data.error?.retryAfter,
       )
     }
     return data as T
@@ -252,6 +262,18 @@ export async function listUsers(token: string) {
 
 export async function createUserAccount(token: string, body: { name: string; email: string; phone?: string; role: Role; password: string }) {
   return api<{ user: SessionUser }>('/users', token, 'POST', body)
+}
+
+export async function createLenderAccount(token: string, body: { name: string; email: string; phone: string; password?: string; role: 'Lender' }) {
+  return api<{ user: SessionUser; temporaryPassword?: string }>('/admin/lenders', token, 'POST', body)
+}
+
+export async function resetLenderPassword(token: string, id: string, body: { password?: string } = {}) {
+  return api<{ user: SessionUser; temporaryPassword?: string; message: string }>(`/admin/lenders/${encodeURIComponent(id)}/reset-password`, token, 'POST', body)
+}
+
+export async function changePassword(token: string, body: { currentPassword: string; newPassword: string }) {
+  return api<Session & { message: string }>('/auth/change-password', token, 'POST', body)
 }
 
 export async function updateUserAccount(token: string, id: string, body: { role?: Role; status?: 'Active' | 'Disabled' }) {
@@ -441,9 +463,11 @@ export type DocumentRecord = {
   mimeType: string
   fileSize: number
   ipfsCid: string
+  gatewayUrl?: string | null
   encryptedFileHash: string
   originalFileHash: string
   encryptionAlgorithm: string
+  encryptionStatus?: string
   uploadedAt: string
   uploadedBy?: string
   verificationStatus: 'Pending' | 'Verified' | 'Failed'
@@ -469,6 +493,7 @@ export type DocumentVerificationResult = {
   valid: boolean
   documentId: string
   ipfsCid: string
+  gatewayUrl?: string | null
   originalFileHash: string
   retrievedFileHash: string | null
   encryptedFileHash: string
@@ -486,6 +511,17 @@ export type DocumentArchiveResult = {
   document: DocumentRecord
   unpinned: boolean
   message: string
+}
+
+export function safeGatewayHref(url?: string | null): string | null {
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+    return parsed.toString()
+  } catch {
+    return null
+  }
 }
 
 export function validateClientDocumentFile(file: File): string | null {

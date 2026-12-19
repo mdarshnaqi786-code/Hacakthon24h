@@ -641,9 +641,10 @@ test('login requires role selection, enforces exact DB role match, and isolates 
     assert.equal(missingUser.status, 401)
     assert.equal(missingUser.data.error.message, genericMsg)
 
-    // Valid email + password + matching role succeeds for each role and restores/invalidates session
+    // Valid email + password + matching role succeeds directly for all roles
     for (const r of rolesToSeed) {
-      const ok = await post('/auth/login', { email: `login-${r.toLowerCase()}@sample.test`, password, role: r })
+      const email = `login-${r.toLowerCase()}@sample.test`
+      const ok = await post('/auth/login', { email, password, role: r })
       assert.equal(ok.status, 200)
       assert.equal(ok.data.user.role, r)
       const match = /fintrust_session=([^;]+)/.exec(ok.headers.get('set-cookie') ?? '')
@@ -985,13 +986,13 @@ test('readiness, CORS localhost/127.0.0.1 origin matching, cookie CSRF, and all 
       assert.equal(loginRes.headers.get('access-control-allow-origin'), 'http://localhost:3000')
       assert.equal(loginRes.headers.get('access-control-allow-credentials'), 'true')
       const loginData = await loginRes.json()
-      assert.equal(loginData.user.role, acct.role)
-      assert.ok(loginData.accessToken)
       if (acct.role === 'Borrower') {
         const setCookie = loginRes.headers.get('set-cookie') ?? ''
         borrowerCookie = setCookie.split(';')[0]
         assert.ok(borrowerCookie.startsWith('fintrust_session='))
       }
+      assert.equal(loginData.user.role, acct.role)
+      assert.ok(loginData.accessToken)
 
       // Invalid password -> 401
       const badPwRes = await fetch(`${corsBase}/api/v1/auth/login`, {

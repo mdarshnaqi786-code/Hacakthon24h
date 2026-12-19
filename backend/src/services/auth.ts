@@ -17,7 +17,7 @@ export function createAuth(config: Config) {
   const dummyHash = bcrypt.hash(randomBytes(24).toString('hex'), rounds)
   const sign = (user: Account) => jwt.sign({}, config.JWT_SECRET, { algorithm: 'HS256', subject: user.id, issuer, audience, expiresIn: 15 * 60 })
   return {
-    async passwordLogin(email: string, password: string, selectedRole: Role) {
+    async verifyPasswordLogin(email: string, password: string, selectedRole: Role): Promise<Account> {
       const user = await User.findOne({ email }).select('+passwordHash')
       const match = await bcrypt.compare(password, user?.passwordHash ?? await dummyHash)
       if (!match || !user || user.status !== 'Active' || user.role !== selectedRole) {
@@ -27,6 +27,10 @@ export function createAuth(config: Config) {
           'Invalid email, password, or selected role. Please verify your credentials and try again.',
         )
       }
+      return user
+    },
+    async passwordLogin(email: string, password: string, selectedRole: Role) {
+      const user = await this.verifyPasswordLogin(email, password, selectedRole)
       return this.session(user)
     },
     session(user: Account) { return { accessToken: sign(user), tokenType: 'Bearer', expiresIn: 900, user: publicUser(user) } },
@@ -96,6 +100,7 @@ export function clearSessionCookie(res: Response, req: Request) {
 }
 
 export const hashPassword = (password: string) => bcrypt.hash(password, rounds)
+export const verifyPassword = (password: string, passwordHash: string) => bcrypt.compare(password, passwordHash)
 export function publicUser(user: Account) {
   return {
     id: user.id,
@@ -104,6 +109,7 @@ export function publicUser(user: Account) {
     phone: user.phone ?? null,
     role: user.role,
     status: user.status,
+    mustChangePassword: Boolean(user.mustChangePassword),
     walletAddress: user.walletAddress ?? null,
     createdAt: user.createdAt,
   }

@@ -69,6 +69,16 @@ export const allow = (...roles: Role[]): RequestHandler => (req, _res, next) => 
   if (!roles.includes(account(req).role as Role)) throw forbidden()
   next()
 }
+export const requirePasswordChanged: RequestHandler = (req, _res, next) => {
+  if (account(req).mustChangePassword) {
+    throw new ApiError(
+      403,
+      'PASSWORD_CHANGE_REQUIRED',
+      'You must change your temporary password before accessing this resource.',
+    )
+  }
+  next()
+}
 export const authLimit = () => rateLimit({
   windowMs: 15 * 60_000,
   limit: 20,
@@ -79,12 +89,26 @@ export const authLimit = () => rateLimit({
 })
 export const errors: ErrorRequestHandler = (err, _req, res, next) => {
   if (res.headersSent) { next(err); return }
-  if (err instanceof ApiError) { res.status(err.status).json({ error: { code: err.code, message: err.message } }); return }
+  if (err instanceof ApiError) {
+    res.status(err.status).json({ error: { code: err.code, message: err.message, ...(err.meta ?? {}) } })
+    return
+  }
   if (err instanceof ZodError) {
     res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Check the submitted data.', fields: err.issues.map(issue => ({ field: issue.path.join('.'), message: issue.code === 'unrecognized_keys' ? 'Unexpected fields.' : issue.message })) } })
     return
   }
-  if (err?.code === 11000) { res.status(409).json({ error: { code: 'CONFLICT', message: 'Account details or wallet are already in use.' } }); return }
+  if (err?.code === 11000) {
+    const isEmailConflict = Boolean(err?.keyPattern && 'email' in err.keyPattern)
+    res.status(409).json({
+      error: {
+        code: isEmailConflict ? 'EMAIL_EXISTS' : 'CONFLICT',
+        message: isEmailConflict
+          ? 'An account with this email address already exists. Please sign in instead.'
+          : 'Account details or wallet are already in use.',
+      },
+    })
+    return
+  }
   if (err?.type === 'entity.parse.failed' || err?.type === 'entity.too.large' || err?.type === 'encoding.unsupported' || err?.type === 'charset.unsupported') {
     res.status(err.status).json({ error: { code: 'INVALID_BODY', message: 'Send a valid JSON body within the size limit.' } })
     return

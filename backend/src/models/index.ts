@@ -11,6 +11,8 @@ const userSchema = new Schema({
   role: { type: String, enum: roles, default: 'Borrower', required: true },
   walletAddress: { type: String, unique: true, sparse: true },
   status: { type: String, enum: ['Active', 'Disabled'], default: 'Active', required: true },
+  mustChangePassword: { type: Boolean, default: false, required: true },
+  passwordChangedAt: { type: Date, default: null },
 }, { timestamps: true })
 export const User = model('User', userSchema)
 
